@@ -2,8 +2,16 @@
 pub(crate) use self::for_windows::setup;
 use crate::core::session::Session;
 
-#[cfg(any(target_os = "haiku", target_os = "hermit", not(any(unix, windows))))]
+#[cfg(any(target_os = "haiku", target_os = "hermit"))]
 pub(crate) unsafe fn setup(_sess: &Session) {}
+
+// 優先度を下げる口の無い系（Nocturne）。
+#[cfg(not(any(unix, windows)))]
+pub(crate) unsafe fn setup(sess: &Session) {
+    if sess.config.low_priority {
+        eprintln!("WARNING: `build.low-priority` has no effect on this system");
+    }
+}
 
 #[cfg(all(unix, not(target_os = "haiku")))]
 pub(crate) unsafe fn setup(sess: &Session) {

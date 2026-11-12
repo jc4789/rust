@@ -55,6 +55,8 @@
 // for raw `write` in the bad-alloc handler
 #ifdef _MSC_VER
 #include <io.h>
+#elif defined(__nocturne__)
+#include <cstdio>
 #else
 #include <unistd.h>
 #endif
@@ -115,9 +117,16 @@ static void FatalErrorHandler(void *UserData, const char *Reason,
 static void BadAllocErrorHandler(void *UserData, const char *Reason,
                                  bool GenCrashDiag) {
   const char *OOM = "rustc-LLVM ERROR: out of memory\n";
+#if defined(__nocturne__)
+  // Nocturne's C library writes its errors unbuffered, without memory to allocate.
+  fputs(OOM, stderr);
+  fputs(Reason, stderr);
+  fputc('\n', stderr);
+#else
   (void)!::write(2, OOM, strlen(OOM));
   (void)!::write(2, Reason, strlen(Reason));
   (void)!::write(2, "\n", 1);
+#endif
   abort();
 }
 

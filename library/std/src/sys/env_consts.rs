@@ -213,6 +213,17 @@ pub mod os {
     pub const EXE_EXTENSION: &str = "";
 }
 
+#[cfg(target_os = "nocturne")]
+pub mod os {
+    pub const FAMILY: &str = "";
+    pub const OS: &str = "nocturne";
+    pub const DLL_PREFIX: &str = "";
+    pub const DLL_SUFFIX: &str = ".library";
+    pub const DLL_EXTENSION: &str = "library";
+    pub const EXE_SUFFIX: &str = "";
+    pub const EXE_EXTENSION: &str = "";
+}
+
 #[cfg(target_os = "nto")]
 pub mod os {
     pub const FAMILY: &str = "unix";

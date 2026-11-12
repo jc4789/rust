@@ -30,6 +30,7 @@ cfg_select! {
         all(target_vendor = "fortanix", target_env = "sgx"),
         all(target_os = "wasi", panic = "unwind"),
         target_os = "xous",
+        target_os = "nocturne",
     ) => {
         mod libunwind;
         pub use libunwind::*;
@@ -241,5 +242,10 @@ cfg_select! {
 unsafe extern "C" {}
 
 #[cfg(all(target_os = "wasi", panic = "unwind"))]
+#[link(name = "unwind")]
+unsafe extern "C" {}
+
+// Nocturne の SDK の LLVM の libunwind（C ライブラリーと一緒に組む静的なライブラリー）。
+#[cfg(target_os = "nocturne")]
 #[link(name = "unwind")]
 unsafe extern "C" {}

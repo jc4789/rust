@@ -17,6 +17,7 @@ pub(crate) struct RustOffloadWrapper {
     LLVMRustOffloadMapper: LLVMRustOffloadMapperFn,
     LLVMRustOffloadWrapImages: LLVMRustOffloadWrapImagesFn,
     // Keep the dynamic library loaded while the function pointers are used.
+    #[cfg(not(target_os = "nocturne"))]
     _lib: libloading::Library,
 }
 
@@ -26,6 +27,7 @@ pub(crate) enum RustOffloadLibraryError {
     LoadFailed { err: String },
 }
 
+#[cfg(not(target_os = "nocturne"))]
 impl From<libloading::Error> for RustOffloadLibraryError {
     fn from(err: libloading::Error) -> Self {
         Self::LoadFailed { err: format!("{err:?}") }
@@ -62,6 +64,22 @@ impl RustOffloadWrapper {
         unsafe { (self.LLVMRustOffloadWrapImages)(host_m, device_image_path.as_ptr()) }
     }
 
+    // Nocturne の像を開く者が受け取るのは、像が結びで選んだ表の一つだけ（C ライブラリーの
+    // n_library_open）。offload の口は名前で引く関数なので、Nocturne では読めない。
+    #[cfg(target_os = "nocturne")]
+    fn call_dynamic(
+        sysroot: &rustc_session::config::Sysroot,
+    ) -> Result<Self, RustOffloadLibraryError> {
+        let rust_offload_path = Self::get_offload_path(sysroot)?;
+        Err(RustOffloadLibraryError::LoadFailed {
+            err: format!(
+                "{}: a Nocturne image gives one table, not symbols by name",
+                rust_offload_path.display()
+            ),
+        })
+    }
+
+    #[cfg(not(target_os = "nocturne"))]
     fn call_dynamic(
         sysroot: &rustc_session::config::Sysroot,
     ) -> Result<Self, RustOffloadLibraryError> {

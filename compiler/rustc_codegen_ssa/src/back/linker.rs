@@ -886,6 +886,16 @@ impl<'a> Linker for GccLinker<'a> {
                 arg.push(path);
                 self.link_arg(arg).link_arg("--no-undefined-version");
             }
+            // A Nocturne image is found by no name: its entry returns `__image_exports`, the one
+            // table it gives (libc's n_library_open). A procedural macro's table is its declarations.
+            if self.sess.target.os == Os::Nocturne && crate_type == CrateType::ProcMacro {
+                let Some(decls) =
+                    symbols.iter().find(|s| s.name.starts_with("__rustc_proc_macro_decls_"))
+                else {
+                    bug!("a proc-macro crate exports no declarations");
+                };
+                self.link_arg(format!("--defsym=__image_exports={}", decls.name));
+            }
         }
     }
 

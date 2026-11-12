@@ -32,7 +32,7 @@ test = false
 # Most of the time updating these dependencies requires modifications to the
 # bootstrap codebase(e.g., https://github.com/rust-lang/rust/issues/124565);
 # otherwise, some targets will fail. That's why these dependencies are explicitly pinned.
-cc = "=1.2.62"
+cc = "=1.4.3"
 cmake = "=0.1.54"
 
 # tidy-alphabetical-start
@@ -99,3 +99,13 @@ debug = 0
 [profile.dev.package]
 # Only use debuginfo=1 to further reduce compile times.
 bootstrap.debug = 1
+
+[patch.crates-io]
+# Our libc (library/libc): it has the Nocturne module.
+libc = { path = "../../library/libc" }
+# Nocturne の項を足した crates.io の crate（nocturne-crates、Nocturne の ports/rust/build.py が取り出す）。
+cc = { path = "../../nocturne-crates/cc-1.4.3" }
+filetime = { path = "../../nocturne-crates/filetime-0.2.29" }
+lzma-sys = { path = "../../nocturne-crates/lzma-sys-0.1.20" }
+tar = { path = "../../nocturne-crates/tar-0.4.46" }
+home = { path = "../../nocturne-crates/home-0.5.12" }

@@ -14,7 +14,6 @@ bitflags = "2.4.1"
 gimli = "0.34"
 itertools = "0.15"
 libc = "0.2"
-libloading = { version = "0.9.0" }
 measureme = "12.0.1"
 object = { version = "0.39.1", default-features = false, features = ["std", "read"] }
 rustc-demangle = "0.1.28"
@@ -42,6 +41,12 @@ rustc_symbol_mangling = { path = "../rustc_symbol_mangling" }
 rustc_target = { path = "../rustc_target" }
 smallvec = { version = "1.8.1", features = ["union", "may_dangle"] }
 tracing = "0.1"
+# tidy-alphabetical-end
+
+# Nocturne の像は名前で引ける輸出を持たない（src/llvm/enzyme_ffi.rs、src/llvm/offload_ffi.rs）。
+[target.'cfg(not(target_os = "nocturne"))'.dependencies]
+# tidy-alphabetical-start
+libloading = { version = "0.9.0" }
 # tidy-alphabetical-end
 
 [features]

@@ -21,6 +21,10 @@ cfg_select! {
         mod motor;
         pub use motor::*;
     }
+    target_os = "nocturne" => {
+        mod nocturne;
+        pub use nocturne::*;
+    }
     target_os = "xous" => {
         mod xous;
         pub use xous::*;

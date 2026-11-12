@@ -123,6 +123,7 @@ impl Target {
         forward_opt!(direct_access_external_data);
         forward!(dll_tls_export);
         forward!(only_cdylib);
+        forward!(rust_dylibs);
         forward!(executables);
         forward!(relocation_model);
         forward_opt!(code_model);
@@ -329,6 +330,7 @@ impl ToJson for Target {
         target_option_val!(direct_access_external_data);
         target_option_val!(dll_tls_export);
         target_option_val!(only_cdylib);
+        target_option_val!(rust_dylibs);
         target_option_val!(executables);
         target_option_val!(relocation_model);
         target_option_val!(code_model);
@@ -552,6 +554,7 @@ struct TargetSpecJson {
     direct_access_external_data: Option<bool>,
     dll_tls_export: Option<bool>,
     only_cdylib: Option<bool>,
+    rust_dylibs: Option<bool>,
     executables: Option<bool>,
     relocation_model: Option<RelocModel>,
     code_model: Option<CodeModel>,

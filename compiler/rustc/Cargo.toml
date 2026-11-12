@@ -10,7 +10,6 @@ edition = "2024"
 # crate is intended to be used by codegen backends, which may not be in-tree.
 rustc_codegen_ssa = { path = "../rustc_codegen_ssa" }
 
-rustc_driver = { path = "../rustc_driver" }
 rustc_driver_impl = { path = "../rustc_driver_impl" }
 
 rustc_public = { path = "../rustc_public" }
@@ -19,6 +18,11 @@ rustc_public = { path = "../rustc_public" }
 # crate is intended to be used by stable MIR consumers, which are not in-tree.
 rustc_public_bridge = { path = "../rustc_public_bridge" }
 # tidy-alphabetical-end
+
+# Where Rust dylibs exist, the tools share the compiler as rustc_driver. Nocturne makes none: its rustc
+# links rustc_driver_impl into the one program.
+[target.'cfg(not(target_os = "nocturne"))'.dependencies]
+rustc_driver = { path = "../rustc_driver" }
 
 # Pin these to avoid pulling in a package with a binary blob
 # <https://github.com/rust-lang/rust/pull/136395#issuecomment-2692769062>

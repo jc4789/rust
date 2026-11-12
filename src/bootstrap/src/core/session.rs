@@ -26,8 +26,7 @@ use crate::utils::build_stamp::BuildStamp;
 use crate::utils::channel::GitInfo;
 use crate::utils::exec::{BootstrapCommand, ExecutionContext, command};
 use crate::utils::helpers::{
-    self, dir_is_empty, exe, is_symlink_dir, libdir, set_file_times, split_debuginfo, symlink_dir,
-    t,
+    self, dir_is_empty, exe, is_symlink_dir, libdir, split_debuginfo, symlink_dir, t,
 };
 use crate::{debug, trace};
 
@@ -193,6 +192,7 @@ pub(crate) enum FileType {
 
 impl FileType {
     /// Get Unix permissions appropriate for this file type.
+    #[cfg(unix)]
     pub(crate) fn perms(self) -> u32 {
         match self {
             FileType::Executable | FileType::Script => 0o755,
@@ -458,10 +458,14 @@ impl Session {
             #[cfg(not(windows))]
             t!(fs::remove_file(&host));
         }
-        t!(
-            symlink_dir(&sess.config, &build_triple, &host),
-            format!("symlink_dir({} => {}) failed", host.display(), build_triple.display())
-        );
+        match symlink_dir(&sess.config, &build_triple, &host) {
+            // リンクの無い系に `host` の名は無い。
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => {}
+            r => t!(
+                r,
+                format!("symlink_dir({} => {}) failed", host.display(), build_triple.display())
+            ),
+        }
 
         sess
     }
@@ -1556,10 +1560,12 @@ impl Session {
 
             // Restore file times because changing permissions on e.g. Linux using `chmod` can cause
             // file access time to change.
-            let file_times = fs::FileTimes::new()
-                .set_accessed(t!(metadata.accessed()))
-                .set_modified(t!(metadata.modified()));
-            t!(set_file_times(dst, file_times));
+            let mut file_times = fs::FileTimes::new().set_modified(t!(metadata.modified()));
+            // 読んだ時刻を持たない系（Nocturne の C:）もある。
+            if let Ok(accessed) = metadata.accessed() {
+                file_times = file_times.set_accessed(accessed);
+            }
+            t!(fs::set_times(dst, file_times));
         }
     }
 
@@ -1643,6 +1649,8 @@ impl Session {
         }
 
         self.copy_link_internal(src, &dst, true);
+        // mode の bit は unix だけが持つ（Windows と Nocturne では、プログラムかどうかは名や像の頭で決まる）。
+        #[cfg(unix)]
         chmod(&dst, file_type.perms());
 
         // If this file can have debuginfo, look for split debuginfo and install it too.
@@ -1715,6 +1723,11 @@ impl Session {
         use std::os::unix::fs::symlink as symlink_file;
         #[cfg(windows)]
         use std::os::windows::fs::symlink_file;
+        // リンクの無い系（Nocturne）。
+        #[cfg(not(any(unix, windows)))]
+        fn symlink_file(_: &Path, _: &Path) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
         if !self.config.dry_run() { symlink_file(src.as_ref(), link.as_ref()) } else { Ok(()) }
     }
 
@@ -1809,5 +1822,3 @@ fn chmod(path: &Path, perms: u32) {
     use std::os::unix::fs::*;
     t!(fs::set_permissions(path, fs::Permissions::from_mode(perms)));
 }
-#[cfg(windows)]
-fn chmod(_path: &Path, _perms: u32) {}

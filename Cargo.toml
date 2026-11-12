@@ -54,6 +54,7 @@ exclude = [
   "build",
   "compiler/rustc_codegen_cranelift",
   "compiler/rustc_codegen_gcc",
+  "nocturne-crates",
   "src/bootstrap",
   "tests/rustdoc-gui",
   # HACK(eddyb) This hardcodes the fact that our CI uses `/checkout/obj`.
@@ -86,4 +87,15 @@ codegen-units = 1
 
 # If you want to use a crate with local modifications, you can set a path or git dependency here.
 # For git dependencies, also add your source to ALLOWED_SOURCES in src/tools/tidy/src/extdeps.rs.
-#[patch.crates-io]
+[patch.crates-io]
+# Nocturne の項を持つ libc（library/libc）。
+libc = { path = "library/libc" }
+# Nocturne の項を足した crates.io の crate（nocturne-crates、Nocturne の ports/rust/build.py が取り出す）。
+anstyle-query = { path = "nocturne-crates/anstyle-query-1.1.5" }
+cc = { path = "nocturne-crates/cc-1.4.3" }
+ctrlc = { path = "nocturne-crates/ctrlc-3.5.1" }
+getrandom = { path = "nocturne-crates/getrandom-0.3.3" }
+getrandom_0_4 = { path = "nocturne-crates/getrandom-0.4.3", package = "getrandom" }
+jobserver = { path = "nocturne-crates/jobserver-0.1.34" }
+tempfile = { path = "nocturne-crates/tempfile-3.27.0" }
+termize = { path = "nocturne-crates/termize-0.2.1" }

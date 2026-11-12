@@ -80,6 +80,10 @@ cfg_select! {
         mod motor;
         use motor as imp;
     }
+    target_os = "nocturne" => {
+        mod nocturne;
+        use nocturne as imp;
+    }
     all(target_vendor = "fortanix", target_env = "sgx") => {
         mod sgx;
         use sgx as imp;

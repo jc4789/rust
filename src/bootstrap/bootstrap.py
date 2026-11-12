@@ -1174,6 +1174,9 @@ class RustBuild(object):
         # When changing this list, also update the corresponding list in `Builder::cargo`
         # in `src/bootstrap/src/core/builder.rs`.
         env["RUSTFLAGS"] += " -Wrust_2018_idioms -Wunused_lifetimes"
+        # stage0 の rustc は Nocturne の target より古い。bootstrap と、その依存の Nocturne の写し（nocturne-crates）が
+        # 名指す target_os を知らせる（compiler の crate には core/builder/cargo.rs の EXTRA_CHECK_CFGS）。
+        env["RUSTFLAGS"] += ' --check-cfg=cfg(target_os,values("nocturne"))'
         if self.warnings == "default":
             deny_warnings = self.get_toml("deny-warnings", "rust") != "false"
         else:

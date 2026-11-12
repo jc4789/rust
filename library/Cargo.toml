@@ -12,7 +12,9 @@ members = [
 exclude = [
   # stdarch has its own Cargo workspace
   "stdarch",
-  "windows_link"
+  "windows_link",
+  # the libc copy is patched in below, not a member
+  "libc",
 ]
 
 [profile.release.package.compiler_builtins]
@@ -88,3 +90,6 @@ rustc-std-workspace-std = { path = 'rustc-std-workspace-std' }
 
 # See comments in `library/windows-sys/Cargo.toml` for why this is patched
 windows-sys = { path = 'windows-sys' }
+
+# Our libc: it has the Nocturne module (library/libc/src/nocturne)
+libc = { path = 'libc' }

@@ -999,6 +999,12 @@ cfg_select! {
             Some(npages * unsafe { sysconf(_SC_PAGESIZE) } as usize)
         }
     }
+    target_os = "nocturne" => {
+        pub fn get_resident_set_size() -> Option<usize> {
+            // SAFETY: n_app_memory reads the app's resident bytes and has no other effect.
+            Some(unsafe { libc::n_app_memory() } as usize)
+        }
+    }
     _ => {
         pub fn get_resident_set_size() -> Option<usize> {
             None

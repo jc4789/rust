@@ -1117,7 +1117,9 @@
 
 # Path to the `llvm-config` binary of the installation of a custom LLVM to link
 # against. Note that if this is specified we don't compile LLVM at all for this
-# target.
+# target. For a target other than the build's, rustc_llvm runs it when the
+# compiler is built for that target: it runs on the build machine and reports the
+# target's LLVM.
 #llvm-config = <none> (path)
 
 # Override detection of whether this is a Rust-patched LLVM. This would be used

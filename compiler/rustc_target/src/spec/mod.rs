@@ -1545,6 +1545,7 @@ supported_targets! {
     ("riscv64gc-unknown-hermit", riscv64gc_unknown_hermit),
     ("x86_64-unknown-hermit", x86_64_unknown_hermit),
     ("x86_64-unknown-motor", x86_64_unknown_motor),
+    ("x86_64-unknown-nocturne", x86_64_unknown_nocturne),
 
     ("x86_64-unikraft-linux-musl", x86_64_unikraft_linux_musl),
 
@@ -1873,6 +1874,7 @@ crate::target_spec_enum! {
         Managarm = "managarm",
         Motor = "motor",
         NetBsd = "netbsd",
+        Nocturne = "nocturne",
         None = "none",
         Nto = "nto",
         NuttX = "nuttx",
@@ -2308,6 +2310,11 @@ pub struct TargetOptions {
     pub dll_tls_export: bool,
     /// If dynamic linking is available, whether only cdylibs are supported.
     pub only_cdylib: bool,
+    /// If dynamic linking is available, whether a Rust `dylib` can be made: a library that programs
+    /// and other libraries are linked against and whose names the loader resolves for them. Where the
+    /// loader resolves no names (an image is entered through its entry and nothing is linked against
+    /// it), `cdylib` and `proc-macro` remain. Defaults to true.
+    pub rust_dylibs: bool,
     /// Whether executables are available on this target. Defaults to true.
     pub executables: bool,
     /// Relocation model to use in object file. Corresponds to `llc
@@ -2751,6 +2758,7 @@ impl Default for TargetOptions {
             dynamic_linking: false,
             dll_tls_export: true,
             only_cdylib: false,
+            rust_dylibs: true,
             executables: true,
             relocation_model: RelocModel::Pic,
             code_model: None,

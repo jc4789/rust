@@ -1447,8 +1447,14 @@ fn rustc_llvm_env(builder: &Builder<'_>, cargo: &mut Cargo, target: TargetSelect
         cargo.env("LLVM_OFFLOAD", "1");
     }
 
-    // This always has to be the host LLVM config, because it is executed by rustc_llvm
-    cargo.env("LLVM_CONFIG", builder.host_llvm_config());
+    // rustc_llvm runs it, so it is the build's own llvm-config, except for another target given an
+    // llvm-config of its own: that one runs on the build machine and reports the target's LLVM (a cross
+    // build of LLVM's tree, such as Nocturne's ports/llvm makes).
+    let llvm_config = match builder.config.target_config.get(&target).and_then(|c| c.llvm_config.clone()) {
+        Some(own) if target != builder.host_target => own,
+        _ => builder.host_llvm_config(),
+    };
+    cargo.env("LLVM_CONFIG", llvm_config);
 
     // Some LLVM linker flags (-L and -l) may be needed to link `rustc_llvm`. Its build script
     // expects these to be passed via the `LLVM_LINKER_FLAGS` env variable, separated by
@@ -2049,6 +2055,8 @@ impl Step for Sysroot {
             let sysroot_lib_rustlib_src_rust = sysroot_lib_rustlib_src.join("rust");
             if let Err(e) =
                 symlink_dir(&builder.config, &builder.src, &sysroot_lib_rustlib_src_rust)
+                // リンクの無い系の手元の sysroot に `rust-src` は無い。
+                && e.kind() != std::io::ErrorKind::Unsupported
             {
                 eprintln!(
                     "ERROR: creating symbolic link `{}` to `{}` failed with {}",
@@ -2073,6 +2081,8 @@ impl Step for Sysroot {
             let sysroot_lib_rustlib_rustcsrc_rust = sysroot_lib_rustlib_rustcsrc.join("rust");
             if let Err(e) =
                 symlink_dir(&builder.config, &builder.src, &sysroot_lib_rustlib_rustcsrc_rust)
+                // リンクの無い系の手元の sysroot に `rustc-src` は無い。
+                && e.kind() != std::io::ErrorKind::Unsupported
             {
                 eprintln!(
                     "ERROR: creating symbolic link `{}` to `{}` failed with {}",

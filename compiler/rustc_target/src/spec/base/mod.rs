@@ -27,6 +27,7 @@ pub(crate) mod managarm_mlibc;
 pub(crate) mod motor;
 pub(crate) mod msvc;
 pub(crate) mod netbsd;
+pub(crate) mod nocturne;
 pub(crate) mod openbsd;
 pub(crate) mod qnx_sdp;
 pub(crate) mod qtee;

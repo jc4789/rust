@@ -9,6 +9,7 @@ cfg_select! {
         target_os = "dragonfly",
         target_os = "fuchsia",
         target_os = "motor",
+        target_os = "nocturne",
         target_os = "hermit",
         all(target_os = "wasi", target_env = "p3"),
     ) => {

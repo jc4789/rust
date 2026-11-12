@@ -7,7 +7,6 @@
 
 use std::fs::{self, OpenOptions, TryLockError};
 use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
-use std::path::Path;
 use std::str::FromStr;
 use std::sync::Once;
 use std::time::Instant;
@@ -143,18 +142,11 @@ pub fn main() {
         #[cfg(not(windows))]
         let _ = std::fs::remove_file(&latest_trace_dir);
 
-        #[cfg(not(windows))]
-        fn symlink_dir_inner(original: &Path, link: &Path) -> io::Result<()> {
-            use std::os::unix::fs;
-            fs::symlink(original, link)
+        match crate::utils::helpers::symlink_dir_inner(&tracing_dir, &latest_trace_dir) {
+            // リンクの無い系に "latest" は無い。
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => {}
+            r => t!(r),
         }
-
-        #[cfg(windows)]
-        fn symlink_dir_inner(target: &Path, junction: &Path) -> io::Result<()> {
-            junction::create(target, junction)
-        }
-
-        t!(symlink_dir_inner(&tracing_dir, &latest_trace_dir));
     }
 
     debug!("creating new session based on config");

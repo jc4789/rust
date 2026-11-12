@@ -99,6 +99,8 @@ pub fn exit(code: i32) -> ! {
             libc::exit(code)
         },
         target_os = "motor" => moto_rt::process::exit(code),
+        // ISO C の exit：atexit と全部の stream を閉じてから終わる。
+        target_os = "nocturne" => unsafe { libc::exit(code) },
         all(target_vendor = "fortanix", target_env = "sgx") => {
             crate::sys::pal::abi::exit_with_code(code as _)
         }

@@ -489,6 +489,7 @@ fn main() {
         || target.contains("windows-gnullvm")
         || target.contains("aix")
         || target.contains("ohos")
+        || target.contains("nocturne")
     {
         "c++"
     } else if target.contains("netbsd") && llvm_static_stdcpp.is_some() {

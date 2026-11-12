@@ -91,9 +91,14 @@ pub fn split_debuginfo(name: impl Into<PathBuf>) -> Option<PathBuf> {
 }
 
 /// Returns `true` if the file name given looks like a dynamic library.
+/// `.library` は Nocturne の利用者の空間の像（proc-macro の crate `pm` は `pm.library`）。
 pub fn is_dylib(path: &Path) -> bool {
     path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
-        ext == "dylib" || ext == "so" || ext == "dll" || (ext == "a" && is_aix_shared_archive(path))
+        ext == "dylib"
+            || ext == "so"
+            || ext == "dll"
+            || ext == "library"
+            || (ext == "a" && is_aix_shared_archive(path))
     })
 }
 
@@ -162,23 +167,25 @@ impl Drop for TimeIt {
 }
 
 /// Symlinks two directories, using junctions on Windows and normal symlinks on
-/// Unix.
+/// Unix. リンクの無い系（Nocturne）は `ErrorKind::Unsupported`。
 pub fn symlink_dir(config: &Config, original: &Path, link: &Path) -> io::Result<()> {
     if config.dry_run() {
         return Ok(());
     }
     let _ = fs::remove_dir_all(link);
-    return symlink_dir_inner(original, link);
+    symlink_dir_inner(original, link)
+}
 
-    #[cfg(not(windows))]
-    fn symlink_dir_inner(original: &Path, link: &Path) -> io::Result<()> {
-        use std::os::unix::fs;
-        fs::symlink(original, link)
-    }
-
+/// 試しの走り（dry run）を見ない `symlink_dir`。
+pub fn symlink_dir_inner(original: &Path, link: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(original, link);
     #[cfg(windows)]
-    fn symlink_dir_inner(target: &Path, junction: &Path) -> io::Result<()> {
-        junction::create(target, junction)
+    return junction::create(original, link);
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (original, link);
+        Err(io::ErrorKind::Unsupported.into())
     }
 }
 
@@ -567,17 +574,6 @@ pub fn git(source_dir: Option<&Path>) -> BootstrapCommand {
     git
 }
 
-/// Sets the file times for a given file at `path`.
-pub fn set_file_times<P: AsRef<Path>>(path: P, times: fs::FileTimes) -> io::Result<()> {
-    // Windows requires file to be writable to modify file times. But on Linux CI the file does not
-    // need to be writable to modify file times and might be read-only.
-    let f = if cfg!(windows) {
-        fs::File::options().write(true).open(path)?
-    } else {
-        fs::File::open(path)?
-    };
-    f.set_times(times)
-}
 
 /// Converts a target-tuple or other string into
 /// [the form expected by cargo environment variable names][cargo-env].

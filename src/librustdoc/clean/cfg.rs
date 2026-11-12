@@ -680,6 +680,7 @@ fn human_readable_target_os(os: Symbol) -> Option<&'static str> {
         Managarm => "Managarm",
         Motor => "Motor OS",
         NetBsd => "NetBSD",
+        Nocturne => "Nocturne OS",
         None => "bare-metal",
         Nto => "QNX SDP 7.x",
         NuttX => "NuttX",

@@ -1354,7 +1354,7 @@ impl PathBuf {
             need_sep = false
         }
 
-        let need_clear = if cfg!(target_os = "cygwin") {
+        let need_clear = if cfg!(any(target_os = "cygwin", target_os = "nocturne")) {
             // If path is absolute and its prefix is none, it is like `/foo`,
             // and will be handled below.
             path.prefix().is_some()

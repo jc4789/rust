@@ -3,6 +3,9 @@
 
 use std::process::ExitCode;
 
+#[cfg(target_os = "nocturne")]
+use rustc_driver_impl as rustc_driver;
+
 // A note about jemalloc: rustc uses jemalloc when built for CI and
 // distribution. The obvious way to do this is with the `#[global_allocator]`
 // mechanism. However, that would not affect LLVM's C / C++ allocations and we also want

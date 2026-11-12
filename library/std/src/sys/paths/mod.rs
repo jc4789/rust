@@ -34,6 +34,10 @@ cfg_select! {
             };
         }
     }
+    target_os = "nocturne" => {
+        mod nocturne;
+        use nocturne as imp;
+    }
     target_os = "uefi" => {
         mod uefi;
         use uefi as imp;

@@ -9,3 +9,6 @@ edition = "2024"
 # tidy-alphabetical-start
 tempfile = "3.23.0"
 # tidy-alphabetical-end
+
+[target.'cfg(target_os = "nocturne")'.dependencies]
+libc = "0.2"

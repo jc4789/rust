@@ -316,7 +316,7 @@ impl Config {
             let file_times = fs::FileTimes::new().set_accessed(now).set_modified(now);
 
             let llvm_config = llvm_root.join("bin").join(exe("llvm-config", target));
-            t!(crate::utils::helpers::set_file_times(llvm_config, file_times));
+            t!(fs::set_times(llvm_config, file_times));
 
             if self.should_fix_bins_and_dylibs() {
                 let llvm_lib = llvm_root.join("lib");

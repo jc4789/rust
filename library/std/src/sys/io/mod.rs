@@ -20,6 +20,10 @@ mod is_terminal {
             mod motor;
             pub use motor::*;
         }
+        target_os = "nocturne" => {
+            mod nocturne;
+            pub use nocturne::*;
+        }
         _ => {
             mod unsupported;
             pub use unsupported::*;

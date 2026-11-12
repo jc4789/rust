@@ -128,7 +128,14 @@ fn main() {
         cmd.env("RUST_BACKTRACE", "1");
     }
 
-    if let Ok(lint_flags) = env::var("RUSTC_LINT_FLAGS") {
+    // nocturne-crates/<名>-<版> は crates.io の crate に Nocturne の項を足した写しで、木の中の crate ではない。
+    // RUSTC_LINT_FLAGS は木の中の crate のための組なので渡さない。path の依存なので cargo は cap せず、
+    // 普通の lint と deny-warnings は Nocturne の項にも上流の部分にも掛かる。
+    let nocturne_copy = env::var_os("CARGO_MANIFEST_DIR")
+        .is_some_and(|dir| Path::new(&dir).parent().is_some_and(|up| up.ends_with("nocturne-crates")));
+    if let Ok(lint_flags) = env::var("RUSTC_LINT_FLAGS")
+        && !nocturne_copy
+    {
         cmd.args(lint_flags.split_whitespace());
     }
 

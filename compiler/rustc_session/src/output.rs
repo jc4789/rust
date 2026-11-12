@@ -150,6 +150,9 @@ pub fn invalid_output_for_target(sess: &Session, crate_type: CrateType) -> bool 
     {
         return true;
     }
+    if crate_type == CrateType::Dylib && !sess.target.rust_dylibs {
+        return true;
+    }
     if let CrateType::Executable = crate_type
         && !sess.target.executables
     {

@@ -40,6 +40,10 @@ cfg_select! {
         mod wasm;
         pub use self::wasm::*;
     }
+    target_os = "nocturne" => {
+        mod nocturne;
+        pub use self::nocturne::*;
+    }
     target_os = "xous" => {
         mod xous;
         pub use self::xous::*;

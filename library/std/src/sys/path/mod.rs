@@ -40,6 +40,10 @@ cfg_select! {
         mod windows_prefix;
         pub use cygwin::*;
     }
+    target_os = "nocturne" => {
+        mod nocturne;
+        pub use nocturne::*;
+    }
     _ => {
         mod unix;
         pub use unix::*;

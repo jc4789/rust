@@ -262,6 +262,13 @@ pub unsafe fn dll_path(_function: *mut std::ffi::c_void) -> Result<PathBuf, Stri
     Err("dll_path is not supported on WASI".to_string())
 }
 
+/// A Nocturne program is one image, so the compiler's code is in the program that runs.
+#[cfg(target_os = "nocturne")]
+pub unsafe fn dll_path(_function: *mut std::ffi::c_void) -> Result<PathBuf, String> {
+    let exe = env::current_exe().map_err(|e| e.to_string())?;
+    try_canonicalize(exe).map_err(|e| e.to_string())
+}
+
 fn current_dll_path() -> Result<PathBuf, String> {
     use std::sync::OnceLock;
 
@@ -277,6 +284,17 @@ fn current_dll_path() -> Result<PathBuf, String> {
 /// This function checks if sysroot is found using env::args().next(), and if it
 /// is not found, finds sysroot from current rustc_driver dll.
 pub(crate) fn default_sysroot() -> PathBuf {
+    // Nocturne のプログラムは自分のフォルダーにあり、入れた形（C:\Programs\Rust\rustc）ではそのフォルダーが
+    // ライブラリーも持つ（lib\rustlib）。rust の組みの形（bootstrap の stageN\bin\rustc）では sysroot は bin の親。
+    #[cfg(target_os = "nocturne")]
+    fn default_from_rustc_driver_dll() -> Result<PathBuf, String> {
+        let dll = current_dll_path()?;
+        let folder = dll.parent().ok_or_else(|| format!("{} is in no folder", dll.display()))?;
+        let sysroot = if folder.ends_with("bin") { folder.parent() } else { Some(folder) };
+        sysroot.map(Path::to_owned).ok_or_else(|| format!("{} is in no folder", folder.display()))
+    }
+
+    #[cfg(not(target_os = "nocturne"))]
     fn default_from_rustc_driver_dll() -> Result<PathBuf, String> {
         let dll = current_dll_path()?;
 

@@ -1,6 +1,7 @@
 // tidy-alphabetical-start
 #![allow(internal_features)]
-#![feature(error_iter)]
+// The sources of libloading's errors; Nocturne loads images without it (host_dylib).
+#![cfg_attr(not(target_os = "nocturne"), feature(error_iter))]
 #![feature(file_buffered)]
 #![feature(gen_blocks)]
 #![feature(macro_metavar_expr)]
