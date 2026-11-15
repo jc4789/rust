@@ -29,9 +29,9 @@ const EXTRA_CHECK_CFGS: &[(Option<Mode>, &str, Option<&[&'static str]>)] = &[
     (Some(Mode::ToolStd), "bootstrap", None),
     (Some(Mode::ToolRustcPrivate), "rust_analyzer", None),
     (Some(Mode::ToolStd), "rust_analyzer", None),
-    // The stage0 compiler predates the Nocturne target, which the compiler's own crates name.
-    (Some(Mode::Rustc), "target_os", Some(&["nocturne"])),
-    (Some(Mode::Codegen), "target_os", Some(&["nocturne"])),
+    // The stage0 compiler predates the Nocturne target, which the compiler's own crates and the
+    // nocturne-crates copies (dependencies of the compiler and of every tool) name.
+    (None, "target_os", Some(&["nocturne"])),
     // Any library specific cfgs like `target_os`, `target_arch` should be put in
     // priority the `[lints.rust.unexpected_cfgs.check-cfg]` table
     // in the appropriate `library/{std,alloc,core}/Cargo.toml`
