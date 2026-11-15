@@ -88,8 +88,8 @@ codegen-units = 1
 # If you want to use a crate with local modifications, you can set a path or git dependency here.
 # For git dependencies, also add your source to ALLOWED_SOURCES in src/tools/tidy/src/extdeps.rs.
 [patch.crates-io]
-# Nocturne の項を持つ libc（library/libc）。
-libc = { path = "library/libc" }
+# Nocturne の項を持つ libc。
+libc = { path = "nocturne-crates/libc-0.2.191" }
 # Nocturne の項を足した crates.io の crate（nocturne-crates、Nocturne の ports/rust/build.py が取り出す）。
 anstyle-query = { path = "nocturne-crates/anstyle-query-1.1.5" }
 cc = { path = "nocturne-crates/cc-1.4.3" }

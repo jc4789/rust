@@ -2,7 +2,7 @@
 //!
 //! Nocturne は自前のネイティブ ABI を持つ OS で、UNIX でも POSIX でもない。std は C ライブラリーの
 //! ISO C の関数とネイティブの口（`n_*`：文書、フォルダー、ハンドル、channel、アプリ、`wait_on_address`、
-//! スレッド、網）を `libc` crate の Nocturne の項（`library/libc/src/nocturne`、C の見出しから生成）
+//! スレッド、網）を `libc` crate の Nocturne の項（`nocturne-crates/libc-0.2.191/src/nocturne`、C の見出しから生成）
 //! から呼ぶ。失敗は負の `n_result`（`-N_ERR_*`）で、std の OS の誤りは正の `N_ERR_*` の番号。
 
 #![deny(unsafe_op_in_unsafe_fn)]

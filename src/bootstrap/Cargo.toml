@@ -101,8 +101,8 @@ debug = 0
 bootstrap.debug = 1
 
 [patch.crates-io]
-# Our libc (library/libc): it has the Nocturne module.
-libc = { path = "../../library/libc" }
+# Our libc: it has the Nocturne module.
+libc = { path = "../../nocturne-crates/libc-0.2.191" }
 # Nocturne の項を足した crates.io の crate（nocturne-crates、Nocturne の ports/rust/build.py が取り出す）。
 cc = { path = "../../nocturne-crates/cc-1.4.3" }
 filetime = { path = "../../nocturne-crates/filetime-0.2.29" }

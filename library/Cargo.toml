@@ -91,5 +91,5 @@ rustc-std-workspace-std = { path = 'rustc-std-workspace-std' }
 # See comments in `library/windows-sys/Cargo.toml` for why this is patched
 windows-sys = { path = 'windows-sys' }
 
-# Our libc: it has the Nocturne module (library/libc/src/nocturne)
-libc = { path = 'libc' }
+# Our libc: it has the Nocturne module (src/nocturne)
+libc = { path = '../nocturne-crates/libc-0.2.191' }
