@@ -130,7 +130,7 @@ impl MmapMut {
             return Ok(MmapMut(Pages::empty()));
         }
         let mut at = std::ptr::null_mut();
-        Pages::check(unsafe { libc::n_memory_reserve(len, libc::N_MEMORY_READ_WRITE as i32, &mut at) })?;
+        Pages::check(unsafe { libc::n_memory_reserve(len, 0, libc::N_MEMORY_READ_WRITE as i32, 0, &mut at) })?;
         Ok(MmapMut(Pages { at: at.cast(), len }))
     }
 
