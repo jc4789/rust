@@ -1500,6 +1500,7 @@ symbols! {
         noop_method_deref,
         noprefix,
         noreturn,
+        nos,
         nostack,
         not,
         notable_trait,

@@ -4,8 +4,8 @@ use rustc_abi::Endian;
 use rustc_data_structures::fx::FxHashSet;
 
 use crate::spec::{
-    Arch, Cc, CfgAbi, Env, FloatAbi, LinkerFlavor, Lld, LlvmAbi, Os, RelocModel, RustcAbi, Target,
-    TargetKind,
+    Arch, BinaryFormat, Cc, CfgAbi, Env, FloatAbi, LinkerFlavor, Lld, LlvmAbi, Os, RelocModel,
+    RustcAbi, Target, TargetKind,
 };
 
 impl Target {
@@ -99,6 +99,11 @@ impl Target {
             matches!(self.linker_flavor, LinkerFlavor::Bpf),
             "`linker_flavor` must be `bpf` if and only if `arch` is `bpf`"
         );
+        check_eq!(
+            self.binary_format == BinaryFormat::Nos,
+            matches!(self.linker_flavor, LinkerFlavor::Nos(..)),
+            "`linker_flavor` は、`binary_format` が `nos` の時に限り `nos` か `nos-cc`（.NOS のオブジェクトを結ぶのは nos-link だけ）"
+        );
 
         for args in [
             &self.pre_link_args,
@@ -149,6 +154,13 @@ impl Target {
                             "mixing MSVC and non-MSVC linker flavors"
                         );
                     }
+                    LinkerFlavor::Nos(..) => {
+                        check_matches!(
+                            flavor,
+                            LinkerFlavor::Nos(..),
+                            "nos の linker flavor にほかの flavor の引数が混ざる"
+                        );
+                    }
                     LinkerFlavor::EmCc | LinkerFlavor::Bpf | LinkerFlavor::Llbc => {
                         check_eq!(flavor, self.linker_flavor, "mixing different linker flavors")
                     }
@@ -173,6 +185,7 @@ impl Target {
                     LinkerFlavor::Gnu(Cc::Yes, lld) => check_noncc(LinkerFlavor::Gnu(Cc::No, lld))?,
                     LinkerFlavor::WasmLld(Cc::Yes) => check_noncc(LinkerFlavor::WasmLld(Cc::No))?,
                     LinkerFlavor::Unix(Cc::Yes) => check_noncc(LinkerFlavor::Unix(Cc::No))?,
+                    LinkerFlavor::Nos(Cc::Yes) => check_noncc(LinkerFlavor::Nos(Cc::No))?,
                     _ => {}
                 }
             }

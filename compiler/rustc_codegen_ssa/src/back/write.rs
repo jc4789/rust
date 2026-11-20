@@ -402,7 +402,10 @@ enum MaybeLtoModules<B: WriteBackendMethods> {
 
 fn need_bitcode_in_object(tcx: TyCtxt<'_>) -> bool {
     let sess = tcx.sess;
+    // .NOS のオブジェクトの .llvmbc は BLOB のセクションで、nos-link はイメージの BLOBS に残す（Nocturne の
+    // docs/nos.md の 5.8）。埋めると、rlib の bitcode が全部のイメージに入るので、.NOS のオブジェクトには埋めない。
     sess.opts.cg.embed_bitcode
+        && sess.target.binary_format != rustc_target::spec::BinaryFormat::Nos
         && tcx.crate_types().contains(&CrateType::Rlib)
         && sess.opts.output_types.contains_key(&OutputType::Exe)
 }

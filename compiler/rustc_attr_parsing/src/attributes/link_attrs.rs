@@ -554,7 +554,11 @@ impl SingleAttributeParser for LinkSectionParser {
                     return None;
                 }
             },
-            BinaryFormat::Coff | BinaryFormat::Elf | BinaryFormat::Wasm | BinaryFormat::Xcoff => {}
+            BinaryFormat::Coff
+            | BinaryFormat::Elf
+            | BinaryFormat::Wasm
+            | BinaryFormat::Xcoff
+            | BinaryFormat::Nos => {}
         }
 
         Some(LinkSection { name })

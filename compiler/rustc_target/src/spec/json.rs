@@ -7,7 +7,7 @@ use super::crt_objects::CrtObjects;
 use super::{
     Arch, BinaryFormat, CfgAbi, CodeModel, DebuginfoKind, Env, FloatAbi, FramePointer, LinkArgsCli,
     LinkSelfContainedComponents, LinkSelfContainedDefault, LinkerFlavorCli, LldFlavor,
-    MergeFunctions, Os, PanicStrategy, RelocModel, RelroLevel, RustcAbi, SanitizerSet,
+    MergeFunctions, NosSpace, Os, PanicStrategy, RelocModel, RelroLevel, RustcAbi, SanitizerSet,
     SmallDataThresholdSupport, SplitDebuginfo, StackProbeType, StaticCow, SymbolVisibility, Target,
     TargetKind, TargetOptions, TargetWarnings, TlsModel,
 };
@@ -154,6 +154,7 @@ impl Target {
         forward!(is_like_android);
         forward!(is_like_vexos);
         forward!(binary_format);
+        forward!(nos_space);
         forward!(default_dwarf_version);
         forward!(has_rpath);
         forward!(no_default_libraries);
@@ -355,6 +356,7 @@ impl ToJson for Target {
         target_option_val!(is_like_android);
         target_option_val!(is_like_vexos);
         target_option_val!(binary_format);
+        target_option_val!(nos_space);
         target_option_val!(default_dwarf_version);
         target_option_val!(has_rpath);
         target_option_val!(no_default_libraries);
@@ -578,6 +580,7 @@ struct TargetSpecJson {
     is_like_android: Option<bool>,
     is_like_vexos: Option<bool>,
     binary_format: Option<BinaryFormat>,
+    nos_space: Option<NosSpace>,
     default_dwarf_version: Option<u32>,
     has_rpath: Option<bool>,
     no_default_libraries: Option<bool>,

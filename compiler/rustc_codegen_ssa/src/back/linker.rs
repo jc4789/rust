@@ -14,9 +14,11 @@ use rustc_middle::middle::exported_symbols::{
 use rustc_middle::ty::{SymbolName, TyCtxt};
 use rustc_session::Session;
 use rustc_session::config::{self, DebugInfo, LinkerPluginLto, Lto, OptLevel, Strip};
-use rustc_span::bug;
+use rustc_span::{Symbol, bug};
 use rustc_structures::CrateType;
-use rustc_target::spec::{Arch, Cc, CfgAbi, LinkOutputKind, LinkerFlavor, Lld, Os};
+use rustc_target::spec::{
+    Arch, BinaryFormat, Cc, CfgAbi, LinkOutputKind, LinkerFlavor, Lld, NosSpace, Os,
+};
 use tracing::{debug, warn};
 
 use super::command::Command;
@@ -54,6 +56,7 @@ pub(crate) fn get_linker<'a>(
     self_contained: bool,
     target_cpu: &'a str,
     codegen_backend: &'static str,
+    crate_name: Symbol,
 ) -> Box<dyn Linker + 'a> {
     let msvc_tool = find_msvc_tools::find_tool(sess.target.arch.desc(), "link.exe");
 
@@ -159,6 +162,9 @@ pub(crate) fn get_linker<'a>(
         LinkerFlavor::EmCc => Box::new(EmLinker { cmd, sess }) as Box<dyn Linker>,
         LinkerFlavor::Bpf => Box::new(BpfLinker { cmd, sess }) as Box<dyn Linker>,
         LinkerFlavor::Llbc => Box::new(LlbcLinker { cmd, sess }) as Box<dyn Linker>,
+        LinkerFlavor::Nos(cc) => {
+            Box::new(NosLinker { cmd, sess, is_cc: cc == Cc::Yes, crate_name }) as Box<dyn Linker>
+        }
     }
 }
 
@@ -280,6 +286,7 @@ generate_arg_methods! {
     AixLinker<'_>
     LlbcLinker<'_>
     BpfLinker<'_>
+    NosLinker<'_>
     dyn Linker + '_
 }
 
@@ -885,16 +892,6 @@ impl<'a> Linker for GccLinker<'a> {
                 let mut arg = OsString::from("--version-script=");
                 arg.push(path);
                 self.link_arg(arg).link_arg("--no-undefined-version");
-            }
-            // A Nocturne image is found by no name: its entry returns `__image_exports`, the one
-            // table it gives (libc's n_library_open). A procedural macro's table is its declarations.
-            if self.sess.target.os == Os::Nocturne && crate_type == CrateType::ProcMacro {
-                let Some(decls) =
-                    symbols.iter().find(|s| s.name.starts_with("__rustc_proc_macro_decls_"))
-                else {
-                    bug!("a proc-macro crate exports no declarations");
-                };
-                self.link_arg(format!("--defsym=__image_exports={}", decls.name));
             }
         }
     }
@@ -1702,9 +1699,10 @@ pub(crate) fn exported_symbols(tcx: TyCtxt<'_>, crate_type: CrateType) -> Vec<Sy
     // Preserve the metadata symbol to ensure the metadata section doesn't get removed by the
     // linker. On wasm however the metadata is put in a custom section, to which symbols can't
     // refer, so there is no metadata symbol there. Luckily custom sections are always preserved by
-    // the linker.
+    // the linker. .NOS の .rustc も同じ：BLOB のセクションで、シンボルは指さず、nos-link が全部を残す。
     if (crate_type == CrateType::Dylib || crate_type == CrateType::ProcMacro)
         && !tcx.sess.target.is_like_wasm
+        && tcx.sess.target.binary_format != BinaryFormat::Nos
     {
         let metadata_symbol_name = exported_symbols::metadata_symbol_name(tcx);
         symbols.push(symbol_export_from_raw_name(
@@ -1968,4 +1966,206 @@ impl<'a> Linker for BpfLinker<'a> {
     fn windows_subsystem(&mut self, _subsystem: WindowsSubsystemKind) {}
 
     fn linker_plugin_lto(&mut self) {}
+}
+
+/// Nocturne の .NOS のリンカー nos-link（Nocturne の docs/nos.md）。`is_cc` の時は clang の Nocturne の driver を
+/// 通す：driver が SDK の crt1.o と C ライブラリーを足し、nos-link の `--kind`（`-shared` で library）と `--entry` を
+/// 決める。nos-link は不要セクションの削除をいつも行い、イメージは自分の中で名前を解決するので、GNU の ld の
+/// 引数（`--gc-sections`、`--as-needed`、`-z`、`--eh-frame-hdr`、`--whole-archive`）は無い。
+struct NosLinker<'a> {
+    cmd: Command,
+    sess: &'a Session,
+    is_cc: bool,
+    /// library のエクスポートのプロバイダーの名（docs/nos.md の 5.4）。
+    crate_name: Symbol,
+}
+
+impl<'a> NosLinker<'a> {
+    fn no_whole_archive(&self) {
+        self.sess.dcx().fatal("nos-link はアーカイブのメンバーを全部入れる形（whole-archive）を持たない")
+    }
+
+    /// cdylib と proc-macro のイメージが、crate の名のプロバイダー（版 0.0）を提供すると宣言するオブジェクト
+    /// （nos.provides のレコード。common/nos.h の struct nos_provider_record と名前）。
+    fn provider_object(&self, tmpdir: &Path) -> PathBuf {
+        let Some(mut file) = super::metadata::create_object_file(self.sess) else {
+            bug!(".NOS の target のアーキテクチャを object が知らない");
+        };
+        let section =
+            file.add_section(Vec::new(), b"nos.provides".to_vec(), object::SectionKind::Linker);
+        let name = self.crate_name.as_str().as_bytes();
+        let bytes = (12 + name.len() + 1).next_multiple_of(8);
+        let mut record = Vec::with_capacity(bytes);
+        record.extend_from_slice(&(bytes as u32).to_le_bytes());
+        record.extend_from_slice(&0u32.to_le_bytes());
+        record.extend_from_slice(&0u32.to_le_bytes());
+        record.extend_from_slice(name);
+        record.resize(bytes, 0);
+        file.append_section_data(section, &record, 8);
+        let path = tmpdir.join("nos-provides.o");
+        let data = file.write().unwrap_or_else(|error| {
+            self.sess.dcx().fatal(format!("nos.provides のオブジェクトを書けない：{error}"))
+        });
+        if let Err(error) = fs::write(&path, data) {
+            self.sess.dcx().emit_fatal(diagnostics::SymbolFileWriteFailure { error });
+        }
+        path
+    }
+}
+
+impl<'a> Linker for NosLinker<'a> {
+    fn cmd(&mut self) -> &mut Command {
+        &mut self.cmd
+    }
+
+    fn is_cc(&self) -> bool {
+        self.is_cc
+    }
+
+    fn set_output_kind(
+        &mut self,
+        output_kind: LinkOutputKind,
+        _crate_type: CrateType,
+        _out_filename: &Path,
+    ) {
+        let library = match output_kind {
+            LinkOutputKind::DynamicNoPicExe
+            | LinkOutputKind::DynamicPicExe
+            | LinkOutputKind::StaticNoPicExe
+            | LinkOutputKind::StaticPicExe => false,
+            LinkOutputKind::DynamicDylib | LinkOutputKind::StaticDylib => true,
+            LinkOutputKind::WasiReactorExe => bug!("WASI の reactor は .NOS に無い"),
+        };
+        let space = self.sess.target.nos_space;
+        if self.is_cc {
+            if space == NosSpace::Kernel {
+                self.sess.dcx().fatal(
+                    "clang の Nocturne の driver が結ぶのはプロセスのイメージだけ（カーネルの空間の target は nos-link を直に使う）",
+                );
+            }
+            if library {
+                self.cc_arg("-shared");
+            }
+            return;
+        }
+        let kind = match (space, library) {
+            (NosSpace::Process, false) => "program",
+            (NosSpace::Process, true) => "library",
+            (NosSpace::Kernel, false) => "kernel",
+            (NosSpace::Kernel, true) => "driver",
+        };
+        self.link_arg(format!("--kind={kind}"));
+    }
+
+    // .NOS には結ぶ相手のライブラリーのイメージが無い：名前のライブラリーは -L のフォルダーの lib<名>.a。
+    fn link_dylib_by_name(&mut self, name: &str, verbatim: bool, _as_needed: bool) {
+        self.link_staticlib_by_name(name, verbatim, false);
+    }
+
+    fn link_staticlib_by_name(&mut self, name: &str, verbatim: bool, whole_archive: bool) {
+        if whole_archive {
+            self.no_whole_archive();
+        }
+        if verbatim {
+            let path = find_native_static_library(name, true, self.sess);
+            self.link_or_cc_arg(path);
+        } else {
+            self.link_or_cc_arg(format!("-l{name}"));
+        }
+    }
+
+    fn link_staticlib_by_path(&mut self, path: &Path, whole_archive: bool) {
+        if whole_archive {
+            self.no_whole_archive();
+        }
+        self.link_or_cc_arg(path);
+    }
+
+    // 不要セクションの削除は nos-link の既定。
+    fn gc_sections(&mut self, _keep_metadata: bool) {}
+
+    // RELOCATED のリージョンは、リロケーションの後に読み取り専用でマップする（docs/nos.md の 5.2）。
+    fn full_relro(&mut self) {}
+
+    fn partial_relro(&mut self) {}
+
+    fn no_relro(&mut self) {}
+
+    fn optimize(&mut self) {}
+
+    fn pgo_gen(&mut self) {
+        self.link_or_cc_args(&["-u", "__llvm_profile_runtime"]);
+    }
+
+    fn control_flow_guard(&mut self) {}
+
+    fn ehcont_guard(&mut self) {}
+
+    // nos-link の --strip は関数名（NAMES）も DWARF も書かない。DWARF だけを外す引数は無いので、
+    // Strip::Debuginfo のイメージは DWARF を持つ（nos strip が外す）。
+    fn debuginfo(&mut self, strip: Strip, _: &[PathBuf]) {
+        match strip {
+            Strip::None | Strip::Debuginfo => {}
+            Strip::Symbols => {
+                self.link_arg("--strip");
+            }
+        }
+    }
+
+    fn no_crt_objects(&mut self) {
+        if self.is_cc {
+            self.cc_arg("-nostartfiles");
+        }
+    }
+
+    fn no_default_libraries(&mut self) {
+        if self.is_cc {
+            self.cc_arg("-nodefaultlibs");
+        }
+    }
+
+    // エクスポートは名前の一覧（nos-link の --exports、一行に「プロバイダー シンボル」）。プロセスの library
+    // だけが持つ：program は持たず、ドライバーはカーネルの名前をインポートするだけ（docs/nos.md の 5.4）。
+    fn export_symbols(&mut self, tmpdir: &Path, crate_type: CrateType, symbols: &[SymbolExport]) {
+        match crate_type {
+            CrateType::Cdylib | CrateType::ProcMacro | CrateType::Dylib | CrateType::Sdylib => {}
+            CrateType::Executable => {
+                if self.sess.opts.unstable_opts.export_executable_symbols {
+                    self.sess.dcx().fatal(".NOS の program はエクスポートを持たない");
+                }
+                return;
+            }
+            CrateType::Rlib | CrateType::StaticLib => return,
+        }
+        if self.sess.target.nos_space == NosSpace::Kernel || symbols.is_empty() {
+            return;
+        }
+        let provider = self.crate_name;
+        let path = tmpdir.join("exports.list");
+        let res = try {
+            let mut f = File::create_buffered(&path)?;
+            for sym in symbols {
+                writeln!(f, "{provider} {}", sym.name)?;
+            }
+        };
+        if let Err(error) = res {
+            self.sess.dcx().emit_fatal(diagnostics::SymbolFileWriteFailure { error });
+        }
+        let mut arg = OsString::from("--exports=");
+        arg.push(&path);
+        self.link_arg(arg);
+        let provides = self.provider_object(tmpdir);
+        self.add_object(&provides);
+    }
+
+    fn windows_subsystem(&mut self, _subsystem: WindowsSubsystemKind) {}
+
+    fn linker_plugin_lto(&mut self) {
+        match self.sess.opts.cg.linker_plugin_lto {
+            LinkerPluginLto::Disabled => {}
+            LinkerPluginLto::LinkerPluginAuto | LinkerPluginLto::LinkerPlugin(_) => {
+                self.sess.dcx().fatal("nos-link は LLVM のビットコードを読まない（-C linker-plugin-lto は使えない）")
+            }
+        }
+    }
 }

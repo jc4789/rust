@@ -91,15 +91,25 @@ pub fn split_debuginfo(name: impl Into<PathBuf>) -> Option<PathBuf> {
 }
 
 /// Returns `true` if the file name given looks like a dynamic library.
-/// `.library` は Nocturne の利用者の空間の像（proc-macro の crate `pm` は `pm.library`）。
 pub fn is_dylib(path: &Path) -> bool {
     path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
         ext == "dylib"
             || ext == "so"
             || ext == "dll"
-            || ext == "library"
+            || (ext == "NOS" && is_nos_library(path))
             || (ext == "a" && is_aix_shared_archive(path))
     })
+}
+
+/// Nocturne のイメージは、プログラムもライブラリーも <名>.NOS（Nocturne の docs/nos.md の 10 章）。どちらかは
+/// ヘッダーの kind が決める：struct nos_file の magic（8 byte）、format、kind（4 は LIBRARY）。
+fn is_nos_library(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 16];
+    let read = fs::File::open(path).and_then(|mut file| file.read_exact(&mut head));
+    read.is_ok()
+        && head[..8] == [0x89, b'N', b'O', b'S', 0x0D, 0x0A, 0x00, 0x0A]
+        && u32::from_le_bytes([head[12], head[13], head[14], head[15]]) == 4
 }
 
 /// Return the path to the containing submodule if available.

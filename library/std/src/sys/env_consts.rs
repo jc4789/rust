@@ -217,11 +217,12 @@ pub mod os {
 pub mod os {
     pub const FAMILY: &str = "";
     pub const OS: &str = "nocturne";
+    // イメージは、プログラムもライブラリーも <名>.NOS（Nocturne の docs/nos.md の 10 章）。
     pub const DLL_PREFIX: &str = "";
-    pub const DLL_SUFFIX: &str = ".library";
-    pub const DLL_EXTENSION: &str = "library";
-    pub const EXE_SUFFIX: &str = "";
-    pub const EXE_EXTENSION: &str = "";
+    pub const DLL_SUFFIX: &str = ".NOS";
+    pub const DLL_EXTENSION: &str = "NOS";
+    pub const EXE_SUFFIX: &str = ".NOS";
+    pub const EXE_EXTENSION: &str = "NOS";
 }
 
 #[cfg(target_os = "nto")]

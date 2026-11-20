@@ -110,9 +110,6 @@ pub(super) fn search_for_section<'a>(
     bytes: &'a [u8],
     section: &str,
 ) -> Result<&'a [u8], String> {
-    if bytes.starts_with(NOCTURNE_IMAGE_MAGIC) {
-        return nocturne_image_data(path, bytes, section);
-    }
     let Ok(file) = object::File::parse(bytes) else {
         // The parse above could fail for odd reasons like corruption, but for
         // now we just interpret it as this target doesn't support metadata
@@ -126,38 +123,6 @@ pub(super) fn search_for_section<'a>(
         .ok_or_else(|| format!("no `{}` section in '{}'", section, path.display()))?
         .data()
         .map_err(|e| format!("failed to read {} section in '{}': {}", section, path.display(), e))
-}
-
-/// Nocturne's image (`common/image_format.h` of Nocturne), which its linker writes from the ELF: the
-/// sections an image does not map, such as `.rustc`, are `N_IMAGE_NOTE_DATA` notes named by the
-/// section.
-const NOCTURNE_IMAGE_MAGIC: &[u8] = b"NOCTURNE";
-const NOCTURNE_NOTE_DATA: u32 = 5;
-
-fn nocturne_image_data<'a>(path: &Path, bytes: &'a [u8], name: &str) -> Result<&'a [u8], String> {
-    let broken = || format!("broken Nocturne image '{}'", path.display());
-    let u32_at = |at: usize| -> Result<u32, String> {
-        let b = bytes.get(at..at + 4).ok_or_else(broken)?;
-        Ok(u32::from_le_bytes(b.try_into().unwrap()))
-    };
-    // struct n_image_head: the notes table at 80, the strings table at 88 (offset, count).
-    let (mut at, count) = (u32_at(80)? as usize, u32_at(84)?);
-    let (strings, strings_bytes) = (u32_at(88)? as usize, u32_at(92)? as usize);
-    let strings = bytes.get(strings..strings + strings_bytes).ok_or_else(broken)?;
-    for _ in 0..count {
-        let (kind, size) = (u32_at(at)?, u32_at(at + 4)? as usize);
-        let payload = bytes.get(at + 8..at + 8 + size).ok_or_else(broken)?;
-        if kind == NOCTURNE_NOTE_DATA && size >= 8 {
-            let named = u32_at(at + 8)? as usize;
-            let rest = strings.get(named..).ok_or_else(broken)?;
-            let end = rest.iter().position(|&c| c == 0).ok_or_else(broken)?;
-            if &rest[..end] == name.as_bytes() {
-                return Ok(&payload[8..]);
-            }
-        }
-        at = (at + 8 + size + 7) & !7;
-    }
-    Err(format!("no `{}` section in '{}'", name, path.display()))
 }
 
 fn add_gnu_property_note(
@@ -520,6 +485,11 @@ pub(crate) fn create_wrapper_file(
     section_name: String,
     data: &[u8],
 ) -> (Vec<u8>, MetadataPosition) {
+    // .NOS のアーカイブはツール用のデータを自分のメンバーとして持つ（Nocturne の docs/nos.md の 9 章。リンカーは
+    // 読まない）ので、データを包まない。
+    if sess.target.binary_format == rustc_target::spec::BinaryFormat::Nos {
+        return (data.to_vec(), MetadataPosition::First);
+    }
     let Some(mut file) = create_object_file(sess) else {
         if sess.target.is_like_wasm {
             return (
@@ -616,6 +586,13 @@ pub fn create_compressed_metadata_file(
     };
     if file.format() == BinaryFormat::Xcoff {
         return create_compressed_metadata_file_for_xcoff(file, &packed_metadata, symbol_name);
+    }
+    if file.format() == BinaryFormat::Nos {
+        // BLOB のセクション：イメージがマップしないツール用のデータで、nos-link がイメージの BLOBS に残す
+        // （Nocturne の docs/nos.md の 5.8）。アドレスを持たないので、シンボルは指さない。
+        let section = file.add_section(Vec::new(), b".rustc".to_vec(), SectionKind::Other);
+        file.append_section_data(section, &packed_metadata, 1);
+        return file.write().unwrap();
     }
     let section = file.add_section(
         file.segment_name(StandardSegment::Data).to_vec(),

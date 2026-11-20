@@ -336,6 +336,7 @@ fn target_archive_format_to_object_kind(format: &str) -> Option<ObjectArchiveKin
         "darwin" => Some(ObjectArchiveKind::Bsd64),
         "coff" => Some(ObjectArchiveKind::Coff),
         "aix_big" => Some(ObjectArchiveKind::AixBig),
+        "nos" => Some(ObjectArchiveKind::Nos),
         _ => None,
     }
 }
@@ -369,6 +370,7 @@ fn archive_kind_display_name(kind: ObjectArchiveKind) -> String {
         ObjectArchiveKind::Bsd64 => "Darwin".to_string(),
         ObjectArchiveKind::Coff => "COFF".to_string(),
         ObjectArchiveKind::AixBig => "AIX big".to_string(),
+        ObjectArchiveKind::Nos => ".NOS".to_string(),
         _ => format!("{kind:?}"),
     }
 }
@@ -575,6 +577,7 @@ impl<'a> ArArchiveBuilder<'a> {
             "darwin" => ArchiveKind::Darwin,
             "coff" => ArchiveKind::Coff,
             "aix_big" => ArchiveKind::AixBig,
+            "nos" => ArchiveKind::Nos,
             kind => {
                 self.sess.dcx().emit_fatal(UnknownArchiveKind { kind });
             }

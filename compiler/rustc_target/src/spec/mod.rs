@@ -136,6 +136,9 @@ pub enum LinkerFlavor {
     Bpf,
     /// LLVM bitcode linker that can be used as a `self-contained` linker
     Llbc,
+    /// Nocturne の .NOS のリンカー nos-link（Nocturne の docs/nos.md）。`Cc::Yes` は nos-link を起こす clang の
+    /// Nocturne の driver（SDK の crt1.o と C ライブラリーを足す）。
+    Nos(Cc),
 }
 
 /// Linker flavors available externally through command line (`-Clinker-flavor`)
@@ -154,6 +157,7 @@ pub enum LinkerFlavorCli {
     EmCc,
     Bpf,
     Llbc,
+    Nos(Cc),
 
     // Legacy stable values
     Gcc,
@@ -173,7 +177,8 @@ impl LinkerFlavorCli {
             | LinkerFlavorCli::Msvc(Lld::Yes)
             | LinkerFlavorCli::EmCc
             | LinkerFlavorCli::Bpf
-            | LinkerFlavorCli::Llbc => true,
+            | LinkerFlavorCli::Llbc
+            | LinkerFlavorCli::Nos(..) => true,
             LinkerFlavorCli::Gcc
             | LinkerFlavorCli::Ld
             | LinkerFlavorCli::Lld(..)
@@ -209,6 +214,7 @@ impl LinkerFlavor {
             LinkerFlavorCli::EmCc => LinkerFlavor::EmCc,
             LinkerFlavorCli::Bpf => LinkerFlavor::Bpf,
             LinkerFlavorCli::Llbc => LinkerFlavor::Llbc,
+            LinkerFlavorCli::Nos(cc) => LinkerFlavor::Nos(cc),
 
             // Below: legacy stable values
             LinkerFlavorCli::Gcc => match lld_flavor {
@@ -248,6 +254,7 @@ impl LinkerFlavor {
             LinkerFlavor::EmCc => LinkerFlavorCli::Em,
             LinkerFlavor::Bpf => LinkerFlavorCli::Bpf,
             LinkerFlavor::Llbc => LinkerFlavorCli::Llbc,
+            LinkerFlavor::Nos(cc) => LinkerFlavorCli::Nos(cc),
         }
     }
 
@@ -262,6 +269,7 @@ impl LinkerFlavor {
             LinkerFlavor::EmCc => LinkerFlavorCli::EmCc,
             LinkerFlavor::Bpf => LinkerFlavorCli::Bpf,
             LinkerFlavor::Llbc => LinkerFlavorCli::Llbc,
+            LinkerFlavor::Nos(cc) => LinkerFlavorCli::Nos(cc),
         }
     }
 
@@ -276,6 +284,7 @@ impl LinkerFlavor {
             LinkerFlavorCli::EmCc => (Some(Cc::Yes), Some(Lld::Yes)),
             LinkerFlavorCli::Bpf => (None, None),
             LinkerFlavorCli::Llbc => (None, None),
+            LinkerFlavorCli::Nos(cc) => (Some(cc), None),
 
             // Below: legacy stable values
             LinkerFlavorCli::Gcc => (Some(Cc::Yes), None),
@@ -315,6 +324,8 @@ impl LinkerFlavor {
             Err((Some(Cc::No), Some(Lld::Yes)))
         } else if stem == "ld" || stem.ends_with("-ld") || stem == "link" {
             Err((Some(Cc::No), Some(Lld::No)))
+        } else if stem == "nos-link" {
+            Err((Some(Cc::No), None))
         } else {
             Err((None, None))
         }
@@ -331,6 +342,7 @@ impl LinkerFlavor {
             LinkerFlavor::WasmLld(cc) => LinkerFlavor::WasmLld(cc_hint.unwrap_or(cc)),
             LinkerFlavor::Unix(cc) => LinkerFlavor::Unix(cc_hint.unwrap_or(cc)),
             LinkerFlavor::Msvc(lld) => LinkerFlavor::Msvc(lld_hint.unwrap_or(lld)),
+            LinkerFlavor::Nos(cc) => LinkerFlavor::Nos(cc_hint.unwrap_or(cc)),
             LinkerFlavor::EmCc | LinkerFlavor::Bpf | LinkerFlavor::Llbc => self,
         }
     }
@@ -358,7 +370,8 @@ impl LinkerFlavor {
                 | (LinkerFlavor::Msvc(..), LinkerFlavorCli::Msvc(..))
                 | (LinkerFlavor::EmCc, LinkerFlavorCli::EmCc)
                 | (LinkerFlavor::Bpf, LinkerFlavorCli::Bpf)
-                | (LinkerFlavor::Llbc, LinkerFlavorCli::Llbc) => return true,
+                | (LinkerFlavor::Llbc, LinkerFlavorCli::Llbc)
+                | (LinkerFlavor::Nos(..), LinkerFlavorCli::Nos(..)) => return true,
                 _ => {}
             }
 
@@ -381,7 +394,8 @@ impl LinkerFlavor {
             | LinkerFlavor::Unix(..)
             | LinkerFlavor::EmCc
             | LinkerFlavor::Bpf
-            | LinkerFlavor::Llbc => LldFlavor::Ld,
+            | LinkerFlavor::Llbc
+            | LinkerFlavor::Nos(..) => LldFlavor::Ld,
             LinkerFlavor::Darwin(..) => LldFlavor::Ld64,
             LinkerFlavor::WasmLld(..) => LldFlavor::Wasm,
             LinkerFlavor::Msvc(..) => LldFlavor::Link,
@@ -406,7 +420,8 @@ impl LinkerFlavor {
             | LinkerFlavor::Msvc(_)
             | LinkerFlavor::Unix(_)
             | LinkerFlavor::Bpf
-            | LinkerFlavor::Llbc => false,
+            | LinkerFlavor::Llbc
+            | LinkerFlavor::Nos(..) => false,
         }
     }
 
@@ -418,12 +433,14 @@ impl LinkerFlavor {
             | LinkerFlavor::Darwin(Cc::Yes, _)
             | LinkerFlavor::WasmLld(Cc::Yes)
             | LinkerFlavor::Unix(Cc::Yes)
+            | LinkerFlavor::Nos(Cc::Yes)
             | LinkerFlavor::EmCc => true,
             LinkerFlavor::Gnu(..)
             | LinkerFlavor::Darwin(..)
             | LinkerFlavor::WasmLld(_)
             | LinkerFlavor::Msvc(_)
             | LinkerFlavor::Unix(_)
+            | LinkerFlavor::Nos(_)
             | LinkerFlavor::Bpf
             | LinkerFlavor::Llbc => false,
         }
@@ -501,6 +518,8 @@ linker_flavor_cli_impls! {
     (LinkerFlavorCli::EmCc) "em-cc"
     (LinkerFlavorCli::Bpf) "bpf"
     (LinkerFlavorCli::Llbc) "llbc"
+    (LinkerFlavorCli::Nos(Cc::No)) "nos"
+    (LinkerFlavorCli::Nos(Cc::Yes)) "nos-cc"
 
     // Legacy stable flavors
     (LinkerFlavorCli::Gcc) "gcc"
@@ -1232,9 +1251,24 @@ crate::target_spec_enum! {
         MachO = "mach-o",
         Wasm = "wasm",
         Xcoff = "xcoff",
+        // Nocturne の実行ファイル形式（Nocturne の docs/nos.md）。
+        Nos = "nos",
     }
 
     parse_error_type = "binary format";
+}
+
+crate::target_spec_enum! {
+    /// Nocturne の .NOS のイメージが動く空間（Nocturne の docs/nos.md）。nos-link の出力の種類は、これと crate の
+    /// 種類で決まる。
+    pub enum NosSpace {
+        /// プロセス：実行ファイルは program、cdylib と proc-macro は library（名前のエクスポートを持つ）。
+        Process = "process",
+        /// カーネル：実行ファイルは kernel、cdylib は driver（カーネルの名前をインポートし、エクスポートを持たない）。
+        Kernel = "kernel",
+    }
+
+    parse_error_type = ".NOS のイメージの空間";
 }
 
 impl BinaryFormat {
@@ -1246,6 +1280,7 @@ impl BinaryFormat {
             Self::MachO => object::BinaryFormat::MachO,
             Self::Wasm => object::BinaryFormat::Wasm,
             Self::Xcoff => object::BinaryFormat::Xcoff,
+            Self::Nos => object::BinaryFormat::Nos,
         }
     }
 
@@ -1256,6 +1291,7 @@ impl BinaryFormat {
             Self::MachO => sym::macho,
             Self::Wasm => sym::wasm,
             Self::Xcoff => sym::xcoff,
+            Self::Nos => sym::nos,
         }
     }
 }
@@ -2311,9 +2347,9 @@ pub struct TargetOptions {
     /// If dynamic linking is available, whether only cdylibs are supported.
     pub only_cdylib: bool,
     /// If dynamic linking is available, whether a Rust `dylib` can be made: a library that programs
-    /// and other libraries are linked against and whose names the loader resolves for them. Where the
-    /// loader resolves no names (an image is entered through its entry and nothing is linked against
-    /// it), `cdylib` and `proc-macro` remain. Defaults to true.
+    /// and other libraries are linked against, whose names the linker turns into imports of theirs.
+    /// Where the linker resolves a program's names only inside the program (Nocturne's nos-link),
+    /// `cdylib` and `proc-macro` remain. Defaults to true.
     pub rust_dylibs: bool,
     /// Whether executables are available on this target. Defaults to true.
     pub executables: bool,
@@ -2390,6 +2426,8 @@ pub struct TargetOptions {
     pub is_like_vexos: bool,
     /// Target's binary file format. Defaults to BinaryFormat::Elf
     pub binary_format: BinaryFormat,
+    /// `binary_format` が `nos` の target のイメージが動く空間。既定はプロセス。
+    pub nos_space: NosSpace,
     /// Default supported version of DWARF on this platform.
     /// Useful because some platforms (osx, bsd) only want up to DWARF2.
     pub default_dwarf_version: u32,
@@ -2652,7 +2690,8 @@ fn add_link_args_iter(
         | LinkerFlavor::Unix(..)
         | LinkerFlavor::EmCc
         | LinkerFlavor::Bpf
-        | LinkerFlavor::Llbc => {}
+        | LinkerFlavor::Llbc
+        | LinkerFlavor::Nos(..) => {}
     }
 }
 
@@ -2783,6 +2822,7 @@ impl Default for TargetOptions {
             is_like_android: false,
             is_like_vexos: false,
             binary_format: BinaryFormat::Elf,
+            nos_space: NosSpace::Process,
             default_dwarf_version: 4,
             has_rpath: false,
             no_default_libraries: true,

@@ -208,7 +208,7 @@ fn prefix_and_suffix<'tcx>(
             }
             Linkage::LinkOnceAny | Linkage::LinkOnceODR | Linkage::WeakAny | Linkage::WeakODR => {
                 match asm_binary_format {
-                    BinaryFormat::Elf | BinaryFormat::Coff | BinaryFormat::Wasm => {
+                    BinaryFormat::Elf | BinaryFormat::Coff | BinaryFormat::Wasm | BinaryFormat::Nos => {
                         writeln!(w, ".weak {asm_name}")?;
                     }
                     BinaryFormat::Xcoff => {
@@ -244,6 +244,33 @@ fn prefix_and_suffix<'tcx>(
     let mut begin = String::new();
     let mut end = String::new();
     match asm_binary_format {
+        BinaryFormat::Nos => {
+            // Nocturne の .NOS（docs/nos.md の 8 章）：セクションの役割 @code がイメージのリージョンを決め、名前は
+            // 関数ごとのセクションを分けるだけ。
+            if let Some(section) = &link_section {
+                writeln!(begin, ".pushsection {section}, @code").unwrap();
+            } else if function_sections {
+                writeln!(begin, ".pushsection .text.{asm_name}, @code").unwrap();
+            } else {
+                writeln!(begin, ".text").unwrap();
+            }
+            writeln!(begin, ".balign {align_bytes}").unwrap();
+            write_linkage(&mut begin).unwrap();
+            match visibility {
+                Visibility::Default => {}
+                Visibility::Protected => writeln!(begin, ".protected {asm_name}").unwrap(),
+                Visibility::Hidden => writeln!(begin, ".hidden {asm_name}").unwrap(),
+            }
+            writeln!(begin, ".type {asm_name}, @function").unwrap();
+            writeln!(begin, "{asm_name}:").unwrap();
+
+            writeln!(end).unwrap();
+            writeln!(end, ".Lfunc_end_{asm_name}:").unwrap();
+            writeln!(end, ".size {asm_name}, . - {asm_name}").unwrap();
+            if link_section.is_some() || function_sections {
+                writeln!(end, ".popsection").unwrap();
+            }
+        }
         BinaryFormat::Elf => {
             let progbits = match is_arm {
                 true => "%progbits",

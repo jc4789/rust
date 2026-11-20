@@ -1921,6 +1921,8 @@ pub fn linker_and_flavor(sess: &Session) -> (PathBuf, LinkerFlavor) {
                     }
                     LinkerFlavor::Bpf => "bpf-linker",
                     LinkerFlavor::Llbc => "llvm-bitcode-linker",
+                    LinkerFlavor::Nos(Cc::Yes) => "clang",
+                    LinkerFlavor::Nos(Cc::No) => "nos-link",
                 }),
                 flavor,
             )),
@@ -2930,6 +2932,7 @@ fn linker_with_args(
         self_contained_components.are_any_components_enabled(),
         &crate_info.target_cpu,
         codegen_backend,
+        crate_info.local_crate_name,
     );
     let link_output_kind = link_output_kind(sess, crate_type);
 
