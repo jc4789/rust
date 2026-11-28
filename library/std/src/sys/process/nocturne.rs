@@ -1,4 +1,4 @@
-//! アプリの起動（docs/nocturne-native-abi.md §5）：`n_app_launch` と `struct n_launch`。
+//! アプリの起動（docs/nocturne-native-abi.md §5）：`n_app_launch` と `struct kabi_launch`。
 //!
 //! fork と exec は無い。子は引数の列、環境の列、入力・出力・記録の流れ、引き渡すハンドルの表、
 //! 今のフォルダー、端末へつながる流れを型のある欄で受ける。管は channel の対（`sys::pipe`）。終わりは
@@ -171,10 +171,10 @@ impl Command {
         for &(n, h) in &self.passed {
             handles[n as usize] = h;
         }
-        // 実行できる記憶を新しく作る権利（N_CAP_EXECUTE）を持てば、子にも渡す（C の n_program_run と同じ）：
+        // 実行できる記憶を新しく作る権利（KABI_CAP_EXECUTE）を持てば、子にも渡す（C の n_program_run と同じ）：
         // cargo run、ビルドスクリプト、rustc が組んだプログラムは、インストールされていない文書のイメージで、起動に
         // この権利が要る。子は能力を種類で引く（n_cap_find）ので、渡した番号の後ろに足す。
-        let execute = unsafe { libc::n_cap_find(libc::N_CAP_EXECUTE) } as RawHandle;
+        let execute = unsafe { libc::n_cap_find(libc::KABI_CAP_EXECUTE) } as RawHandle;
         if execute >= 0 && !handles.contains(&execute) {
             handles.push(execute);
         }
@@ -183,7 +183,7 @@ impl Command {
             arguments.iter().map(|a| a.as_ptr()).chain([crate::ptr::null()]).collect();
         let environment_pointers: Vec<*const c_char> =
             environment.iter().map(|e| e.as_ptr()).chain([crate::ptr::null()]).collect();
-        let mut launch = libc::n_launch {
+        let mut launch = libc::kabi_launch {
             arguments: argument_pointers.as_ptr(),
             environment: environment_pointers.as_ptr(),
             handles: handles.as_ptr(),
@@ -334,7 +334,7 @@ impl fmt::Debug for Command {
     }
 }
 
-/// アプリの終わり方（`n_app_result` の `struct n_app_end`）。成功は自分で code 0 で終わった時だけ。
+/// アプリの終わり方（`n_app_result` の `struct kabi_app_end`）。成功は自分で code 0 で終わった時だけ。
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
 pub struct ExitStatus(AppEnd);
 
@@ -394,44 +394,44 @@ impl ExitStatusError {
 
 /// `n_app_result` が書いた終わり方を読む。核と libc の世代は起動の時に合わせてあるので、知らない値は
 /// 核の誤りで、待ちの誤りとして返す。
-fn read_end(end: &libc::n_app_end) -> io::Result<AppEnd> {
+fn read_end(end: &libc::kabi_app_end) -> io::Result<AppEnd> {
     let unknown = || io::const_error!(io::ErrorKind::InvalidData, "n_app_result wrote an unknown end");
-    let place = |at: &libc::n_app_place| AppPlace { thread: at.thread, instruction: at.rip, cpu: at.cpu };
+    let place = |at: &libc::kabi_app_place| AppPlace { thread: at.thread, instruction: at.rip, cpu: at.cpu };
     let u = &end.anon1;
     // SAFETY: kind が、核が union のどの欄を書いたかを言う。
     Ok(unsafe {
         match end.kind {
-            libc::N_APP_END_EXITED => AppEnd::Exited(u.exited.code),
-            libc::N_APP_END_ABORTED => AppEnd::Aborted { thread: u.aborted.thread, from: u.aborted.from },
-            libc::N_APP_END_FAULT => AppEnd::Fault {
+            libc::KABI_APP_END_EXITED => AppEnd::Exited(u.exited.code),
+            libc::KABI_APP_END_ABORTED => AppEnd::Aborted { thread: u.aborted.thread, from: u.aborted.from },
+            libc::KABI_APP_END_FAULT => AppEnd::Fault {
                 at: place(&u.fault.at),
                 address: u.fault.address,
                 error: u.fault.error,
                 vector: u.fault.vector,
             },
-            libc::N_APP_END_RESOURCE => AppEnd::Resource {
+            libc::KABI_APP_END_RESOURCE => AppEnd::Resource {
                 at: place(&u.resource.at),
                 address: u.resource.address,
                 resource: match u.resource.resource {
-                    libc::N_APP_RESOURCE_STACK => AppResource::Stack,
-                    libc::N_APP_RESOURCE_MEMORY => AppResource::Memory(match u.resource.region {
-                        libc::N_APP_REGION_IMAGE => AppRegion::Image,
-                        libc::N_APP_REGION_STACK => AppRegion::Stack,
-                        libc::N_APP_REGION_SHARED => AppRegion::Shared,
-                        libc::N_APP_REGION_RESERVED => AppRegion::Reserved,
+                    libc::KABI_APP_RESOURCE_STACK => AppResource::Stack,
+                    libc::KABI_APP_RESOURCE_MEMORY => AppResource::Memory(match u.resource.region {
+                        libc::KABI_APP_REGION_IMAGE => AppRegion::Image,
+                        libc::KABI_APP_REGION_STACK => AppRegion::Stack,
+                        libc::KABI_APP_REGION_SHARED => AppRegion::Shared,
+                        libc::KABI_APP_REGION_RESERVED => AppRegion::Reserved,
                         _ => return Err(unknown()),
                     }),
                     _ => return Err(unknown()),
                 },
             },
-            libc::N_APP_END_FOREIGN_CALL => {
+            libc::KABI_APP_END_FOREIGN_CALL => {
                 AppEnd::ForeignCall { at: place(&u.foreign_call.at), call: u.foreign_call.call }
             }
-            libc::N_APP_END_STOPPED => AppEnd::Stopped {
+            libc::KABI_APP_END_STOPPED => AppEnd::Stopped {
                 reason: match u.stopped.reason {
-                    libc::N_APP_STOP_ASKED => AppStopReason::Asked,
-                    libc::N_APP_STOP_SESSION => AppStopReason::Session,
-                    libc::N_APP_STOP_POWER => AppStopReason::Power,
+                    libc::KABI_APP_STOP_ASKED => AppStopReason::Asked,
+                    libc::KABI_APP_STOP_SESSION => AppStopReason::Session,
+                    libc::KABI_APP_STOP_POWER => AppStopReason::Power,
                     _ => return Err(unknown()),
                 },
                 by_app: u.stopped.by_app,
@@ -477,23 +477,23 @@ impl Process {
         unsafe { libc::n_app_id(self.handle.as_raw_handle()) as u32 }
     }
 
-    /// 子と、子が起こしたアプリを全部止める（`N_APP_STOP_TREE`）。
+    /// 子と、子が起こしたアプリを全部止める（`KABI_APP_STOP_TREE`）。
     pub fn kill(&mut self) -> io::Result<()> {
         if self.status.is_some() {
             return Ok(());
         }
-        let r = unsafe { libc::n_app_stop(self.handle.as_raw_handle(), libc::N_APP_STOP_TREE as i32) };
+        let r = unsafe { libc::n_app_stop(self.handle.as_raw_handle(), libc::KABI_APP_STOP_TREE as i32) };
         // もう終わっていれば止めるものは無い。
-        if failed_with(r, libc::N_ERR_NO_APP) { Ok(()) } else { cvt(r).map(|_| ()) }
+        if failed_with(r, libc::KABI_ERR_NO_APP) { Ok(()) } else { cvt(r).map(|_| ()) }
     }
 
     fn result(&mut self, deadline: u64) -> io::Result<Option<ExitStatus>> {
         if let Some(status) = self.status {
             return Ok(Some(status));
         }
-        let mut end = libc::n_app_end::default();
+        let mut end = libc::kabi_app_end::default();
         let r = unsafe { libc::n_app_result(self.handle.as_raw_handle(), deadline, &mut end) };
-        if failed_with(r, libc::N_ERR_NOT_READY) || failed_with(r, libc::N_ERR_TIMEOUT) {
+        if failed_with(r, libc::KABI_ERR_NOT_READY) || failed_with(r, libc::KABI_ERR_TIMEOUT) {
             return Ok(None);
         }
         if r < 0 {
@@ -505,7 +505,7 @@ impl Process {
 
     pub fn wait(&mut self) -> io::Result<ExitStatus> {
         loop {
-            if let Some(status) = self.result(libc::N_CLOCK_NEVER)? {
+            if let Some(status) = self.result(libc::KABI_CLOCK_NEVER)? {
                 return Ok(status);
             }
         }
@@ -556,7 +556,7 @@ pub fn read_output(
     let q = cvt(unsafe { libc::n_events_create() } as libc::n_result)?;
     // SAFETY: n_events_create が開いたハンドル。
     let q = unsafe { OwnedHandle::from_raw_handle(q as RawHandle) };
-    let interest = libc::N_EVENT_RECEIVABLE | libc::N_EVENT_CLOSED;
+    let interest = libc::KABI_EVENT_RECEIVABLE | libc::KABI_EVENT_CLOSED;
     let pipes = [(&out, 0u64), (&err, 1u64)];
     for (pipe, token) in pipes {
         cvt(unsafe {
@@ -564,10 +564,10 @@ pub fn read_output(
         })?;
     }
     let mut open = [true, true];
-    let mut events = [libc::n_event::default(); 2];
+    let mut events = [libc::kabi_event::default(); 2];
     while open[0] || open[1] {
         let n = cvt(unsafe {
-            libc::n_events_wait(q.as_raw_handle(), events.as_mut_ptr(), events.len(), libc::N_CLOCK_NEVER)
+            libc::n_events_wait(q.as_raw_handle(), events.as_mut_ptr(), events.len(), libc::KABI_CLOCK_NEVER)
         })? as usize;
         for e in &events[..n] {
             let i = e.token as usize;

@@ -48,7 +48,7 @@ impl BorrowedHandle<'_> {
         Self { handle: ValidRawHandle::new(handle).expect("handle != -1"), _phantom: PhantomData }
     }
 
-    /// ハンドルの種類（`N_KIND_*`）。
+    /// ハンドルの種類（`KABI_KIND_*`）。
     #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
     pub fn kind(&self) -> io::Result<u32> {
         crate::sys::cvt(unsafe { libc::n_handle_kind(self.as_raw_handle()) }).map(|k| k as u32)
@@ -56,7 +56,7 @@ impl BorrowedHandle<'_> {
 }
 
 impl OwnedHandle {
-    /// ハンドルの種類（`N_KIND_*`）。
+    /// ハンドルの種類（`KABI_KIND_*`）。
     #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
     pub fn kind(&self) -> io::Result<u32> {
         self.as_handle().kind()
@@ -244,7 +244,7 @@ borrows_handle! {
     io::StdoutLock<'_> => |_s| unsafe { BorrowedHandle::borrow_raw(Standard::Output.raw()) },
     io::Stderr => |_s| unsafe { BorrowedHandle::borrow_raw(Standard::Log.raw()) },
     io::StderrLock<'_> => |_s| unsafe { BorrowedHandle::borrow_raw(Standard::Log.raw()) },
-    // 子のアプリとの channel、名の無い管、子のアプリ（N_KIND_APP）。
+    // 子のアプリとの channel、名の無い管、子のアプリ（KABI_KIND_APP）。
     process::ChildStdin => |c| c.as_inner().as_handle(),
     process::ChildStdout => |c| c.as_inner().as_handle(),
     process::ChildStderr => |c| c.as_inner().as_handle(),

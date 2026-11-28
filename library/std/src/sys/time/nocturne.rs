@@ -19,7 +19,7 @@ impl Instant {
 
     /// 単調時計の期限（ABI の deadline）。
     pub fn as_deadline(&self) -> u64 {
-        u64::try_from(self.0.as_nanos()).unwrap_or(libc::N_CLOCK_NEVER)
+        u64::try_from(self.0.as_nanos()).unwrap_or(libc::KABI_CLOCK_NEVER)
     }
 
     pub fn checked_sub_instant(&self, other: &Instant) -> Option<Duration> {
@@ -40,7 +40,7 @@ impl SystemTime {
 
     pub const MIN: SystemTime = SystemTime(Duration::ZERO);
 
-    /// 1970 年からの秒とその秒の中の ns（`struct n_entry` の `modified`・`modified_ns`）。
+    /// 1970 年からの秒とその秒の中の ns（`struct kabi_entry` の `modified`・`modified_ns`）。
     pub fn from_store(seconds: i64, nanoseconds: u32) -> SystemTime {
         SystemTime(Duration::new(seconds.max(0) as u64, nanoseconds.min(999_999_999)))
     }

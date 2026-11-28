@@ -77,9 +77,9 @@ impl ArgFileCommand {
         #[cfg(unix)]
         let threshold: usize =
             std::env::var("ARG_MAX").ok().and_then(|v| v.parse().ok()).unwrap_or(1024 * 1024);
-        // Nocturne は引数と環境の文字列とその指し手の表を合わせて N_LAUNCH_MAX_BYTES まで渡す。環境の分を残して半分。
+        // Nocturne は引数と環境の文字列とその指し手の表を合わせて KABI_LAUNCH_MAX_BYTES まで渡す。環境の分を残して半分。
         #[cfg(target_os = "nocturne")]
-        let threshold: usize = libc::N_LAUNCH_MAX_BYTES as usize / 2;
+        let threshold: usize = libc::KABI_LAUNCH_MAX_BYTES as usize / 2;
 
         let total_arg_len: usize = self.args.iter().map(|a| a.len() + 1).sum();
         if total_arg_len <= threshold {

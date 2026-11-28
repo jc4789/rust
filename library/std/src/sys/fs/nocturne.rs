@@ -82,13 +82,13 @@ fn invalid(msg: &'static str) -> io::Error {
 }
 
 fn info(path: *const c_char) -> io::Result<FileAttr> {
-    let mut e = libc::n_entry::default();
+    let mut e = libc::kabi_entry::default();
     cvt(unsafe { libc::n_entry_info(path, &mut e) })?;
     Ok(FileAttr::from_entry(&e))
 }
 
 impl FileAttr {
-    fn from_entry(e: &libc::n_entry) -> FileAttr {
+    fn from_entry(e: &libc::kabi_entry) -> FileAttr {
         FileAttr {
             size: e.size,
             kind: e.kind,
@@ -159,11 +159,11 @@ impl FileTimes {
 
 impl FileType {
     pub fn is_dir(&self) -> bool {
-        self.kind == libc::N_KIND_FOLDER
+        self.kind == libc::KABI_KIND_FOLDER
     }
 
     pub fn is_file(&self) -> bool {
-        self.kind == libc::N_KIND_DOCUMENT
+        self.kind == libc::KABI_KIND_DOCUMENT
     }
 
     pub fn is_symlink(&self) -> bool {
@@ -269,14 +269,14 @@ impl File {
         opts.check()?;
         with_complete_path(path, &|full| {
             let handle = if opts.create_new {
-                open_handle(full, libc::N_DOCUMENT_CREATE)?
+                open_handle(full, libc::KABI_DOCUMENT_CREATE)?
             } else if opts.writes() {
-                let h = match open_handle(full, libc::N_DOCUMENT_EDIT) {
-                    Err(e) if opts.create && e.raw_os_error() == Some(libc::N_ERR_NOT_FOUND as i32) => {
-                        match open_handle(full, libc::N_DOCUMENT_CREATE) {
+                let h = match open_handle(full, libc::KABI_DOCUMENT_EDIT) {
+                    Err(e) if opts.create && e.raw_os_error() == Some(libc::KABI_ERR_NOT_FOUND as i32) => {
+                        match open_handle(full, libc::KABI_DOCUMENT_CREATE) {
                             // その間にほかが作った。
-                            Err(e) if e.raw_os_error() == Some(libc::N_ERR_EXISTS as i32) => {
-                                open_handle(full, libc::N_DOCUMENT_EDIT)?
+                            Err(e) if e.raw_os_error() == Some(libc::KABI_ERR_EXISTS as i32) => {
+                                open_handle(full, libc::KABI_DOCUMENT_EDIT)?
                             }
                             other => other?,
                         }
@@ -288,7 +288,7 @@ impl File {
                 }
                 h
             } else {
-                open_handle(full, libc::N_DOCUMENT_READ)?
+                open_handle(full, libc::KABI_DOCUMENT_READ)?
             };
             Ok(File {
                 handle,
@@ -320,14 +320,14 @@ impl File {
 
     pub fn file_attr(&self) -> io::Result<FileAttr> {
         // ハンドルは名でなく文書そのものを指す：開いた後に移されても同じ文書の欄。
-        let mut e = libc::n_entry::default();
+        let mut e = libc::kabi_entry::default();
         cvt(unsafe { libc::n_document_info(self.raw(), &mut e) })?;
         Ok(FileAttr::from_entry(&e))
     }
 
     pub fn fsync(&self) -> io::Result<()> {
         // 媒体に届くまで待つ。
-        cvt(unsafe { libc::n_document_commit(self.raw(), libc::N_COMMIT_WAIT as i32) }).map(|_| ())
+        cvt(unsafe { libc::n_document_commit(self.raw(), libc::KABI_COMMIT_WAIT as i32) }).map(|_| ())
     }
 
     pub fn datasync(&self) -> io::Result<()> {
@@ -341,7 +341,7 @@ impl File {
 
     fn try_claim(&self, how: u32) -> Result<(), TryLockError> {
         let r = unsafe { libc::n_document_claim(self.raw(), how as i32, false) };
-        if failed_with(r, libc::N_ERR_NOT_READY) {
+        if failed_with(r, libc::KABI_ERR_NOT_READY) {
             Err(TryLockError::WouldBlock)
         } else {
             cvt(r).map(|_| ()).map_err(TryLockError::Error)
@@ -349,19 +349,19 @@ impl File {
     }
 
     pub fn lock(&self) -> io::Result<()> {
-        self.claim(libc::N_CLAIM_EXCLUSIVE)
+        self.claim(libc::KABI_CLAIM_EXCLUSIVE)
     }
 
     pub fn lock_shared(&self) -> io::Result<()> {
-        self.claim(libc::N_CLAIM_SHARED)
+        self.claim(libc::KABI_CLAIM_SHARED)
     }
 
     pub fn try_lock(&self) -> Result<(), TryLockError> {
-        self.try_claim(libc::N_CLAIM_EXCLUSIVE)
+        self.try_claim(libc::KABI_CLAIM_EXCLUSIVE)
     }
 
     pub fn try_lock_shared(&self) -> Result<(), TryLockError> {
-        self.try_claim(libc::N_CLAIM_SHARED)
+        self.try_claim(libc::KABI_CLAIM_SHARED)
     }
 
     pub fn unlock(&self) -> io::Result<()> {
@@ -396,7 +396,7 @@ impl File {
 
     pub fn write(&self, buf: &[u8]) -> io::Result<usize> {
         if !self.writable {
-            return Err(error(-(libc::N_ERR_DENIED as libc::n_result)));
+            return Err(error(-(libc::KABI_ERR_DENIED as libc::n_result)));
         }
         if buf.is_empty() {
             return Ok(0);
@@ -410,7 +410,7 @@ impl File {
             return Ok(n as usize);
         }
         // 排他が、同じ文書へ足すほかの書き手と同じ末尾に書くのを防ぐ。
-        cvt(unsafe { libc::n_document_claim(self.raw(), libc::N_CLAIM_EXCLUSIVE as i32, true) })?;
+        cvt(unsafe { libc::n_document_claim(self.raw(), libc::KABI_CLAIM_EXCLUSIVE as i32, true) })?;
         let result = (|| {
             let end = cvt(unsafe { libc::n_document_size(self.raw()) })?;
             let n = cvt(unsafe {
@@ -464,7 +464,7 @@ impl File {
                 "a File made from a handle has no path to open again",
             ));
         };
-        let access = if self.writable { libc::N_DOCUMENT_EDIT } else { libc::N_DOCUMENT_READ };
+        let access = if self.writable { libc::KABI_DOCUMENT_EDIT } else { libc::KABI_DOCUMENT_READ };
         Ok(File {
             handle: open_handle(path.as_ptr().cast(), access)?,
             pos: AtomicU64::new(self.pos.load(Ordering::Relaxed)),
@@ -511,7 +511,7 @@ impl DirBuilder {
 
 pub fn readdir(p: &Path) -> io::Result<ReadDir> {
     with_complete_path(p, &|full| {
-        let mut list: *mut libc::n_entry = crate::ptr::null_mut();
+        let mut list: *mut libc::kabi_entry = crate::ptr::null_mut();
         let count = cvt(unsafe { libc::n_folder_entries(full, &mut list) })? as usize;
         let mut entries = Vec::with_capacity(count);
         for i in 0..count {
@@ -532,8 +532,8 @@ pub fn readdir(p: &Path) -> io::Result<ReadDir> {
 
 pub fn unlink(p: &Path) -> io::Result<()> {
     with_complete_path(p, &|full| {
-        if info(full)?.kind == libc::N_KIND_FOLDER {
-            return Err(error(-(libc::N_ERR_IS_FOLDER as libc::n_result)));
+        if info(full)?.kind == libc::KABI_KIND_FOLDER {
+            return Err(error(-(libc::KABI_ERR_IS_FOLDER as libc::n_result)));
         }
         cvt(unsafe { libc::n_entry_remove(full) }).map(|_| ())
     })
@@ -578,8 +578,8 @@ pub fn set_times_nofollow(p: &Path, times: FileTimes) -> io::Result<()> {
 
 pub fn rmdir(p: &Path) -> io::Result<()> {
     with_complete_path(p, &|full| {
-        if info(full)?.kind != libc::N_KIND_FOLDER {
-            return Err(error(-(libc::N_ERR_NOT_FOLDER as libc::n_result)));
+        if info(full)?.kind != libc::KABI_KIND_FOLDER {
+            return Err(error(-(libc::KABI_ERR_NOT_FOLDER as libc::n_result)));
         }
         cvt(unsafe { libc::n_entry_remove(full) }).map(|_| ())
     })

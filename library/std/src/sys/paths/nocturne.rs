@@ -96,7 +96,7 @@ impl fmt::Display for JoinPathsError {
 
 impl crate::error::Error for JoinPathsError {}
 
-/// 走らせているプログラムの文書（カーネルが起動の時に `struct n_start` の `program` に置く）。
+/// 走らせているプログラムの文書（カーネルが起動の時に `struct kabi_start` の `program` に置く）。
 pub fn current_exe() -> io::Result<PathBuf> {
     let p = unsafe { libc::n_program_path() };
     if p.is_null() {

@@ -1,4 +1,4 @@
-//! C: の項目の欄（`struct n_entry`）。
+//! C: の項目の欄（`struct kabi_entry`）。
 
 #![stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
 

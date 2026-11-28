@@ -1,6 +1,6 @@
 //! 一つのハンドルの上のバイトの流れ：標準の入出力、名の無い管、子のアプリとの channel。
 //!
-//! 標準の入出力は、起こした者が名付けた入力・出力・記録の流れ（`struct n_start`、`n_input`・`n_output`・
+//! 標準の入出力は、起こした者が名付けた入力・出力・記録の流れ（`struct kabi_start`、`n_input`・`n_output`・
 //! `n_log`）。番号は 0・1・2 に決まっておらず、渡されなかった流れは無い（[`ABSENT`]）。
 //!
 //! ハンドルの種類で読み書きが違う（docs/nocturne-native-abi.md §3、§4）：
@@ -29,7 +29,7 @@ pub enum Standard {
 }
 
 /// 起こした者が渡さなかった標準の流れの番号。ハンドルの番号は負でないので開いたハンドルではなく、
-/// `BorrowedHandle` が持てない -1 でもない。読み書きは無いハンドル（`N_ERR_NO_HANDLE`）として扱い、
+/// `BorrowedHandle` が持てない -1 でもない。読み書きは無いハンドル（`KABI_ERR_NO_HANDLE`）として扱い、
 /// 起動に渡せば子のその流れも無い（負の値）。
 pub const ABSENT: RawHandle = RawHandle::MIN;
 
@@ -58,7 +58,7 @@ pub struct Stream {
     owned: bool,
     /// 文書へ書く時に末尾へ足すか。
     append: bool,
-    /// 0：まだ見ていない。ほかは `N_KIND_*`（u32::MAX：無いハンドル）。
+    /// 0：まだ見ていない。ほかは `KABI_KIND_*`（u32::MAX：無いハンドル）。
     kind: AtomicU32,
     state: Mutex<State>,
 }
@@ -126,20 +126,20 @@ impl Stream {
         }
         let mut st = self.lock();
         match self.kind() {
-            libc::N_KIND_DOCUMENT => {
+            libc::KABI_KIND_DOCUMENT => {
                 let n = cvt(unsafe {
                     libc::n_document_read_at(self.handle(), st.pos, buf.as_mut_ptr().cast(), buf.len())
                 })?;
                 st.pos += n;
                 Ok(n as usize)
             }
-            libc::N_KIND_CONSOLE => {
+            libc::KABI_KIND_CONSOLE => {
                 let r = unsafe {
                     libc::n_console_receive(
                         self.handle(),
                         buf.as_mut_ptr().cast(),
                         buf.len(),
-                        libc::N_CHANNEL_WAIT,
+                        libc::KABI_CHANNEL_WAIT,
                     )
                 };
                 Ok(cvt(r)? as usize)
@@ -155,15 +155,15 @@ impl Stream {
                             self.handle(),
                             buf.as_mut_ptr().cast(),
                             buf.len(),
-                            libc::N_CHANNEL_WAIT as i32,
+                            libc::KABI_CHANNEL_WAIT as i32,
                             crate::ptr::null_mut(),
                         )
                     };
-                    if failed_with(r, libc::N_ERR_CLOSED) {
+                    if failed_with(r, libc::KABI_ERR_CLOSED) {
                         return Ok(0);
                     }
-                    if failed_with(r, libc::N_ERR_TOO_LARGE) {
-                        let whole = self.receive_whole(libc::N_CHANNEL_WAIT)?;
+                    if failed_with(r, libc::KABI_ERR_TOO_LARGE) {
+                        let whole = self.receive_whole(libc::KABI_CHANNEL_WAIT)?;
                         st.carry = whole.unwrap_or_default();
                         st.carry_at = 0;
                         return Ok(take_carry(&mut st, buf));
@@ -178,7 +178,7 @@ impl Stream {
         }
     }
 
-    /// 次のメッセージを丸ごと。待たないなら、無い時は None ではなく `N_ERR_NOT_READY`。閉じて残りも
+    /// 次のメッセージを丸ごと。待たないなら、無い時は None ではなく `KABI_ERR_NOT_READY`。閉じて残りも
     /// 無ければ None。
     fn receive_whole(&self, flags: u32) -> io::Result<Option<Vec<u8>>> {
         loop {
@@ -187,11 +187,11 @@ impl Stream {
                     self.handle(),
                     crate::ptr::null_mut(),
                     0,
-                    (flags | libc::N_CHANNEL_PEEK) as i32,
+                    (flags | libc::KABI_CHANNEL_PEEK) as i32,
                     crate::ptr::null_mut(),
                 )
             };
-            if failed_with(size, libc::N_ERR_CLOSED) {
+            if failed_with(size, libc::KABI_ERR_CLOSED) {
                 return Ok(None);
             }
             let size = cvt(size)? as usize;
@@ -206,7 +206,7 @@ impl Stream {
                 )
             };
             // 測った後に別の読み手が先に取れば、次のメッセージを測り直す。
-            if failed_with(r, libc::N_ERR_TOO_LARGE) {
+            if failed_with(r, libc::KABI_ERR_TOO_LARGE) {
                 continue;
             }
             whole.truncate(cvt(r)? as usize);
@@ -218,7 +218,7 @@ impl Stream {
     pub fn read_to_end(&self, buf: &mut Vec<u8>) -> io::Result<usize> {
         let start = buf.len();
         match self.kind() {
-            libc::N_KIND_DOCUMENT | libc::N_KIND_CONSOLE | u32::MAX => {
+            libc::KABI_KIND_DOCUMENT | libc::KABI_KIND_CONSOLE | u32::MAX => {
                 let mut chunk = [0u8; 8192];
                 loop {
                     let n = self.read(&mut chunk)?;
@@ -233,7 +233,7 @@ impl Stream {
                 buf.extend_from_slice(&st.carry[st.carry_at..]);
                 st.carry.clear();
                 st.carry_at = 0;
-                while let Some(message) = self.receive_whole(libc::N_CHANNEL_WAIT)? {
+                while let Some(message) = self.receive_whole(libc::KABI_CHANNEL_WAIT)? {
                     buf.extend_from_slice(&message);
                 }
                 Ok(buf.len() - start)
@@ -251,7 +251,7 @@ impl Stream {
             match self.receive_whole(0) {
                 Ok(Some(message)) => buf.extend_from_slice(&message),
                 Ok(None) => return Ok(false),
-                Err(e) if e.raw_os_error() == Some(libc::N_ERR_NOT_READY as i32) => return Ok(true),
+                Err(e) if e.raw_os_error() == Some(libc::KABI_ERR_NOT_READY as i32) => return Ok(true),
                 Err(e) => return Err(e),
             }
         }
@@ -262,11 +262,11 @@ impl Stream {
             return Ok(0);
         }
         match self.kind() {
-            libc::N_KIND_DOCUMENT => {
+            libc::KABI_KIND_DOCUMENT => {
                 let mut st = self.lock();
                 if self.append {
                     // 排他が、同じ文書へ足すほかのアプリと同じ末尾に書くのを防ぐ。
-                    let claimed = unsafe { libc::n_document_claim(self.handle(), libc::N_CLAIM_EXCLUSIVE as i32, true) } >= 0;
+                    let claimed = unsafe { libc::n_document_claim(self.handle(), libc::KABI_CLAIM_EXCLUSIVE as i32, true) } >= 0;
                     let result = (|| {
                         let end = cvt(unsafe { libc::n_document_size(self.handle()) })?;
                         cvt(unsafe {
@@ -288,7 +288,7 @@ impl Stream {
                     Ok(n as usize)
                 }
             }
-            u32::MAX => Err(crate::sys::pal::error(-(libc::N_ERR_NO_HANDLE as libc::n_result))),
+            u32::MAX => Err(crate::sys::pal::error(-(libc::KABI_ERR_NO_HANDLE as libc::n_result))),
             _ => {
                 let piece = &buf[..buf.len().min(SEND_MAX)];
                 let r = unsafe {

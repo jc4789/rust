@@ -3,7 +3,7 @@
 //! Nocturne は自前のネイティブ ABI を持つ OS で、UNIX でも POSIX でもない。std は C ライブラリーの
 //! ISO C の関数とネイティブの口（`n_*`：文書、フォルダー、ハンドル、channel、アプリ、`wait_on_address`、
 //! スレッド、網）を `libc` crate の Nocturne の項（`nocturne-crates/libc-0.2.191/src/nocturne`、C の見出しから生成）
-//! から呼ぶ。失敗は負の `n_result`（`-N_ERR_*`）で、std の OS の誤りは正の `N_ERR_*` の番号。
+//! から呼ぶ。失敗は負の `n_result`（`-KABI_ERR_*`）で、std の OS の誤りは正の `KABI_ERR_*` の番号。
 
 #![deny(unsafe_op_in_unsafe_fn)]
 #![allow(missing_docs, nonstandard_style)]
@@ -31,7 +31,7 @@ pub fn unsupported<T>() -> io::Result<T> {
 }
 
 pub fn unsupported_err() -> io::Error {
-    io::Error::from_raw_os_error(libc::N_ERR_UNSUPPORTED as i32)
+    io::Error::from_raw_os_error(libc::KABI_ERR_UNSUPPORTED as i32)
 }
 
 pub fn abort_internal() -> ! {
@@ -43,7 +43,7 @@ pub fn error(r: libc::n_result) -> io::Error {
     io::Error::from_raw_os_error((-r).clamp(1, i32::MAX as i64) as i32)
 }
 
-/// ネイティブの結果（負は `-N_ERR_*`、ほかは値）を `io::Result` にする。
+/// ネイティブの結果（負は `-KABI_ERR_*`、ほかは値）を `io::Result` にする。
 #[inline]
 pub fn cvt(r: libc::n_result) -> io::Result<u64> {
     if r < 0 { Err(error(r)) } else { Ok(r as u64) }
@@ -58,7 +58,7 @@ pub fn failed_with(r: libc::n_result, code: u32) -> bool {
 /// 今から `timeout` 後の単調時計の期限（`None` と ns に収まらない長さは限りなし）。
 pub fn deadline(timeout: Option<Duration>) -> u64 {
     match timeout.and_then(|t| u64::try_from(t.as_nanos()).ok()) {
-        None => libc::N_CLOCK_NEVER,
+        None => libc::KABI_CLOCK_NEVER,
         Some(ns) => unsafe { libc::n_clock_after(ns) },
     }
 }
@@ -74,7 +74,7 @@ pub fn with_complete_path<T>(
         loop {
             let mut full: Vec<c_char> = vec![0; room];
             let r = unsafe { libc::n_path_complete(name.as_ptr(), full.as_mut_ptr(), full.len()) };
-            if !failed_with(r, libc::N_ERR_TOO_LARGE) {
+            if !failed_with(r, libc::KABI_ERR_TOO_LARGE) {
                 cvt(r)?;
                 return f(full.as_ptr());
             }

@@ -1,6 +1,6 @@
 //! Nocturne の環境変数。
 //!
-//! 環境は起動元が渡す `"名前=値"` の列（`struct n_launch` の `environment`。中核のライブラリーの
+//! 環境は起動元が渡す `"名前=値"` の列（`struct kabi_launch` の `environment`。中核のライブラリーの
 //! `n_environment`）。std は初めて使う時にそれを自分の表へ読み、`set_var`・`remove_var` はその表を
 //! 変える。std が起こす子（`Command`）はこの表を受ける。同じプログラムの C のコードは `getenv` で起動時の
 //! 列を読み、std の変更は見ない。

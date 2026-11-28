@@ -53,7 +53,7 @@ impl Thread {
 }
 
 pub fn available_parallelism() -> io::Result<NonZero<usize>> {
-    let mut info = libc::n_cpuinfo::default();
+    let mut info = libc::kabi_cpuinfo::default();
     cvt(unsafe { libc::cpu_info(&mut info) })?;
     // アプリのスレッドを走らせる CPU の数（§9）。
     NonZero::new(info.scheduler_cpus as usize).ok_or(io::Error::UNKNOWN_THREAD_COUNT)

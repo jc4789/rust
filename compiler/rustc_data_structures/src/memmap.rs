@@ -63,7 +63,7 @@ impl Mmap {
         // The pages hold the document's content: the file may close after this.
         let shared = Pages::check(unsafe { libc::n_document_map(h, 0, len) }.into())? as libc::n_handle;
         let mut at = std::ptr::null_mut();
-        let r = unsafe { libc::n_shared_map(shared, len, libc::N_MEMORY_READ as i32, &mut at) };
+        let r = unsafe { libc::n_shared_map(shared, len, libc::KABI_MEMORY_READ as i32, &mut at) };
         unsafe { libc::n_handle_close(shared) };
         Pages::check(r)?;
         Ok(Mmap(Pages { at: at.cast(), len }))
@@ -130,7 +130,7 @@ impl MmapMut {
             return Ok(MmapMut(Pages::empty()));
         }
         let mut at = std::ptr::null_mut();
-        Pages::check(unsafe { libc::n_memory_reserve(len, 0, libc::N_MEMORY_READ_WRITE as i32, 0, &mut at) })?;
+        Pages::check(unsafe { libc::n_memory_reserve(len, 0, libc::KABI_MEMORY_READ_WRITE as i32, 0, &mut at) })?;
         Ok(MmapMut(Pages { at: at.cast(), len }))
     }
 
@@ -138,7 +138,7 @@ impl MmapMut {
     pub fn make_read_only(self) -> std::io::Result<Mmap> {
         if self.0.len != 0 {
             Pages::check(unsafe {
-                libc::n_memory_protect(self.0.at.cast(), self.0.len, libc::N_MEMORY_READ as i32)
+                libc::n_memory_protect(self.0.at.cast(), self.0.len, libc::KABI_MEMORY_READ as i32)
             })?;
         }
         Ok(Mmap(self.0))
@@ -181,7 +181,7 @@ impl Pages {
         Pages { at: std::ptr::NonNull::dangling().as_ptr(), len: 0 }
     }
 
-    /// A native result (`-N_ERR_*` when negative) as an `io::Result`.
+    /// A native result (`-KABI_ERR_*` when negative) as an `io::Result`.
     fn check(r: libc::n_result) -> io::Result<u64> {
         if r < 0 { Err(io::Error::from_raw_os_error((-r).clamp(1, i32::MAX as i64) as i32)) } else { Ok(r as u64) }
     }

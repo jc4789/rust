@@ -43,22 +43,22 @@ impl CommandExt for process::Command {
     }
 }
 
-/// アプリの終わり方（`n_app_result` が書く `struct n_app_end`、docs/nocturne-native-abi.md §5）。
+/// アプリの終わり方（`n_app_result` が書く `struct kabi_app_end`、docs/nocturne-native-abi.md §5）。
 /// 終わりの原因は一つで、最初に決まったものが残る。
 #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum AppEnd {
-    /// プログラムが自分で終わった（`N_APP_END_EXITED`）。値はその code。
+    /// プログラムが自分で終わった（`KABI_APP_END_EXITED`）。値はその code。
     Exited(i32),
-    /// プログラムが自分を失敗として打ち切った（`N_APP_END_ABORTED`、ISO C の `abort` など）。
+    /// プログラムが自分を失敗として打ち切った（`KABI_APP_END_ABORTED`、ISO C の `abort` など）。
     Aborted {
         /// 打ち切ったスレッド。
         thread: i64,
         /// 打ち切りを呼んだ番地（プログラムが言ったもの）。
         from: u64,
     },
-    /// スレッドの CPU の例外（`N_APP_END_FAULT`）。
+    /// スレッドの CPU の例外（`KABI_APP_END_FAULT`）。
     Fault {
         /// 例外を起こしたスレッドと命令と CPU。
         at: AppPlace,
@@ -69,7 +69,7 @@ pub enum AppEnd {
         /// 例外の番号（AMD64 APM Vol. 2 Table 8-1）。
         vector: u32,
     },
-    /// スレッドが資源を使い切った（`N_APP_END_RESOURCE`）。
+    /// スレッドが資源を使い切った（`KABI_APP_END_RESOURCE`）。
     Resource {
         /// 使い切ったスレッドと命令と CPU。
         at: AppPlace,
@@ -78,14 +78,14 @@ pub enum AppEnd {
         /// 使い切った資源。
         resource: AppResource,
     },
-    /// 入口の像の外から核へ入った（`N_APP_END_FOREIGN_CALL`）。
+    /// 入口の像の外から核へ入った（`KABI_APP_END_FOREIGN_CALL`）。
     ForeignCall {
         /// 入ったスレッドと命令と CPU。
         at: AppPlace,
         /// 呼出しの番号。
         call: u64,
     },
-    /// 止められた（`N_APP_END_STOPPED`）。
+    /// 止められた（`KABI_APP_END_STOPPED`）。
     Stopped {
         /// わけ。
         reason: AppStopReason,
@@ -110,43 +110,43 @@ pub struct AppPlace {
     pub cpu: u32,
 }
 
-/// スレッドが使い切る資源（`N_APP_RESOURCE_*`）。
+/// スレッドが使い切る資源（`KABI_APP_RESOURCE_*`）。
 #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum AppResource {
-    /// スタック（`N_APP_RESOURCE_STACK`）。
+    /// スタック（`KABI_APP_RESOURCE_STACK`）。
     Stack,
-    /// スレッドが初めて触れた頁に、システムが記憶を割り当てられなかった（`N_APP_RESOURCE_MEMORY`）。
+    /// スレッドが初めて触れた頁に、システムが記憶を割り当てられなかった（`KABI_APP_RESOURCE_MEMORY`）。
     /// 中身は触れた区間。
     Memory(AppRegion),
 }
 
-/// アプリの番地の空間の区間（`N_APP_REGION_*`）。
+/// アプリの番地の空間の区間（`KABI_APP_REGION_*`）。
 #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum AppRegion {
-    /// プログラムの像（`N_APP_REGION_IMAGE`）。
+    /// プログラムの像（`KABI_APP_REGION_IMAGE`）。
     Image,
-    /// スタック（`N_APP_REGION_STACK`）。
+    /// スタック（`KABI_APP_REGION_STACK`）。
     Stack,
-    /// 共有の写し（`N_APP_REGION_SHARED`）。
+    /// 共有の写し（`KABI_APP_REGION_SHARED`）。
     Shared,
-    /// 予約の区間の私的な頁（`N_APP_REGION_RESERVED`）。
+    /// 予約の区間の私的な頁（`KABI_APP_REGION_RESERVED`）。
     Reserved,
 }
 
-/// アプリが止められたわけ（`N_APP_STOP_*`）。
+/// アプリが止められたわけ（`KABI_APP_STOP_*`）。
 #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum AppStopReason {
-    /// アプリが止めた（`n_app_stop`、`N_APP_STOP_ASKED`）。
+    /// アプリが止めた（`n_app_stop`、`KABI_APP_STOP_ASKED`）。
     Asked,
-    /// アプリのセッションが終わった（`N_APP_STOP_SESSION`）。
+    /// アプリのセッションが終わった（`KABI_APP_STOP_SESSION`）。
     Session,
-    /// 電源を切る前か再起動の前に、システムが全部のアプリを止めた（`N_APP_STOP_POWER`）。
+    /// 電源を切る前か再起動の前に、システムが全部のアプリを止めた（`KABI_APP_STOP_POWER`）。
     Power,
 }
 

@@ -19,7 +19,7 @@ pub type SmallPrimitive = u32;
 pub fn futex_wait(futex: &Atomic<u32>, expected: u32, timeout: Option<Duration>) -> bool {
     let deadline = crate::sys::pal::deadline(timeout);
     let r = unsafe { libc::wait_on_address(futex.as_ptr(), expected, deadline) };
-    !crate::sys::pal::failed_with(r, libc::N_ERR_TIMEOUT)
+    !crate::sys::pal::failed_with(r, libc::KABI_ERR_TIMEOUT)
 }
 
 /// この futex で待つスレッドを一つ起こす。起こしたら true。

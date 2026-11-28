@@ -1,7 +1,7 @@
 //! 網（`common/net_abi.h`、C ライブラリーの `tcp_*`・`udp_*`・`n_net_*`）：カーネルの TCP と UDP の接続。
 //!
-//! 接続はハンドル（`N_KIND_TCP`、`N_KIND_UDP`）で、`n_handle_close` で閉じる。IPv4 と IPv6 は同じ型
-//! （`struct n_net_endpoint`）と同じ呼出しで扱う。IPv6 の `scope_id` は住所の zone（adapter の id）で、`flowinfo` は
+//! 接続はハンドル（`KABI_KIND_TCP`、`KABI_KIND_UDP`）で、`n_handle_close` で閉じる。IPv4 と IPv6 は同じ型
+//! （`struct kabi_net_endpoint`）と同じ呼出しで扱う。IPv6 の `scope_id` は住所の zone（adapter の id）で、`flowinfo` は
 //! カーネルの端に欄が無いので渡らない（受けた住所の `flowinfo` は 0）。待つ呼出しは単調時計の期限を受ける：std の
 //! 時間切れは呼ぶたびの期限になり、待たない形は過ぎた期限（0）になる。名前引きはサービス `network`
 //! （`net_resolve`：A と AAAA を RFC 6724 の順で）。`try_clone` は同じハンドルと値（時間切れ、待たない形）を共有する。
@@ -25,15 +25,15 @@ const TTL: u32 = 64;
 /// 取り消しの channel を渡さない待ち。
 const NO_CANCEL: libc::n_handle = -1;
 
-fn ip_of(ip: &IpAddr) -> libc::n_net_ip {
-    let mut out = libc::n_net_ip::default();
+fn ip_of(ip: &IpAddr) -> libc::kabi_net_ip {
+    let mut out = libc::kabi_net_ip::default();
     match ip {
         IpAddr::V4(a) => {
-            out.family = libc::N_NET_IPV4 as u8;
+            out.family = libc::KABI_NET_IPV4 as u8;
             out.bytes[..4].copy_from_slice(&a.octets());
         }
         IpAddr::V6(a) => {
-            out.family = libc::N_NET_IPV6 as u8;
+            out.family = libc::KABI_NET_IPV6 as u8;
             out.bytes = a.octets();
         }
     }
@@ -41,8 +41,8 @@ fn ip_of(ip: &IpAddr) -> libc::n_net_ip {
 }
 
 /// std の住所からカーネルの端へ。
-fn endpoint(addr: &SocketAddr) -> libc::n_net_endpoint {
-    let mut out = libc::n_net_endpoint::default();
+fn endpoint(addr: &SocketAddr) -> libc::kabi_net_endpoint {
+    let mut out = libc::kabi_net_endpoint::default();
     out.ip = ip_of(&addr.ip());
     if let SocketAddr::V6(a) = addr {
         out.ip.zone = a.scope_id();
@@ -51,9 +51,9 @@ fn endpoint(addr: &SocketAddr) -> libc::n_net_endpoint {
     out
 }
 
-/// カーネルの住所と port から std の住所へ。住所の無い端（`N_NET_ANY`：両方の family の全部の住所）は `[::]`。
-fn socket_addr(ip: &libc::n_net_ip, port: u16) -> SocketAddr {
-    if ip.family as libc::n_net_family == libc::N_NET_IPV4 {
+/// カーネルの住所と port から std の住所へ。住所の無い端（`KABI_NET_ANY`：両方の family の全部の住所）は `[::]`。
+fn socket_addr(ip: &libc::kabi_net_ip, port: u16) -> SocketAddr {
+    if ip.family as libc::kabi_net_family == libc::KABI_NET_IPV4 {
         let [a, b, c, d, ..] = ip.bytes;
         SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(a, b, c, d), port))
     } else {
@@ -61,7 +61,7 @@ fn socket_addr(ip: &libc::n_net_ip, port: u16) -> SocketAddr {
     }
 }
 
-fn from_native(e: &libc::n_net_endpoint) -> SocketAddr {
+fn from_native(e: &libc::kabi_net_endpoint) -> SocketAddr {
     socket_addr(&e.ip, e.port)
 }
 
@@ -99,16 +99,16 @@ impl Timeout {
 
 /// 過ぎた期限で戻った待ちは、待たない形では `WouldBlock`。
 fn waited(r: libc::n_result, nonblocking: bool) -> io::Result<u64> {
-    if nonblocking && (failed_with(r, libc::N_ERR_TIMEOUT) || failed_with(r, libc::N_ERR_NOT_READY)) {
+    if nonblocking && (failed_with(r, libc::KABI_ERR_TIMEOUT) || failed_with(r, libc::KABI_ERR_NOT_READY)) {
         return Err(io::Error::from(io::ErrorKind::WouldBlock));
     }
     cvt(r)
 }
 
 /// ハンドルの local と remote の端（`n_net_endpoints`）。
-fn endpoints(h: libc::n_handle) -> io::Result<(libc::n_net_endpoint, libc::n_net_endpoint)> {
-    let mut local = libc::n_net_endpoint::default();
-    let mut remote = libc::n_net_endpoint::default();
+fn endpoints(h: libc::n_handle) -> io::Result<(libc::kabi_net_endpoint, libc::kabi_net_endpoint)> {
+    let mut local = libc::kabi_net_endpoint::default();
+    let mut remote = libc::kabi_net_endpoint::default();
     cvt(unsafe { libc::n_net_endpoints(h, &mut local, &mut remote) })?;
     Ok((local, remote))
 }
@@ -171,14 +171,14 @@ impl Connection {
     }
 
     /// 今の TCP の選び（`tcp_options`）。
-    fn options(&self) -> io::Result<libc::n_net_tcp_options> {
-        let mut was = libc::n_net_tcp_options::default();
+    fn options(&self) -> io::Result<libc::kabi_net_tcp_options> {
+        let mut was = libc::kabi_net_tcp_options::default();
         cvt(unsafe { libc::tcp_options(self.id, crate::ptr::null(), &mut was) })?;
         Ok(was)
     }
 
     /// 選びの一つを変える。輪の大きさは 0（変えない）で渡し、網の設定に従う大きさはそのまま従う。
-    fn change_options(&self, change: impl FnOnce(&mut libc::n_net_tcp_options)) -> io::Result<()> {
+    fn change_options(&self, change: impl FnOnce(&mut libc::kabi_net_tcp_options)) -> io::Result<()> {
         let mut set = self.options()?;
         set.send_bytes = 0;
         set.receive_bytes = 0;
@@ -198,7 +198,7 @@ pub struct TcpStream(Arc<Connection>);
 
 impl TcpStream {
     pub fn connect<A: ToSocketAddrs>(addr: A) -> io::Result<TcpStream> {
-        each_addr(addr, |a| TcpStream::connect_until(a, libc::N_CLOCK_NEVER))
+        each_addr(addr, |a| TcpStream::connect_until(a, libc::KABI_CLOCK_NEVER))
     }
 
     pub fn connect_timeout(addr: &SocketAddr, timeout: Duration) -> io::Result<TcpStream> {
@@ -364,7 +364,7 @@ impl TcpStream {
     /// 接続の終わりの理由（`tcp_result`）：握手の失敗や断たれた接続。立つ間と握手の間は無い。
     pub fn take_error(&self) -> io::Result<Option<io::Error>> {
         let r = unsafe { libc::tcp_result(self.0.raw()) };
-        if r >= 0 || failed_with(r, libc::N_ERR_NOT_READY) { Ok(None) } else { Ok(Some(error(r))) }
+        if r >= 0 || failed_with(r, libc::KABI_ERR_NOT_READY) { Ok(None) } else { Ok(Some(error(r))) }
     }
 
     pub fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
@@ -401,8 +401,8 @@ impl TcpListener {
 
     pub fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {
         let nonblocking = self.0.nonblocking();
-        let deadline = if nonblocking { 0 } else { libc::N_CLOCK_NEVER };
-        let mut remote = libc::n_net_endpoint::default();
+        let deadline = if nonblocking { 0 } else { libc::KABI_CLOCK_NEVER };
+        let mut remote = libc::kabi_net_endpoint::default();
         let r = unsafe { libc::tcp_accept(self.0.raw(), &mut remote, deadline) };
         let id = waited(r as libc::n_result, nonblocking)?;
         Ok((TcpStream(Connection::open(id as libc::n_handle)?), from_native(&remote)))
@@ -495,7 +495,7 @@ impl UdpSocket {
 
     pub fn peer_addr(&self) -> io::Result<SocketAddr> {
         let peer = self.peer.lock().unwrap_or_else(|e| e.into_inner());
-        peer.ok_or_else(|| error(-(libc::N_ERR_NOT_CONNECTED as libc::n_result)))
+        peer.ok_or_else(|| error(-(libc::KABI_ERR_NOT_CONNECTED as libc::n_result)))
     }
 
     pub fn socket_addr(&self) -> io::Result<SocketAddr> {
@@ -508,7 +508,7 @@ impl UdpSocket {
         // 期限は時刻なので、捨てた datagram の後も同じ期限で待つ。
         let deadline = self.connection.read_timeout.deadline(nonblocking);
         loop {
-            let mut info = libc::n_net_received::default();
+            let mut info = libc::kabi_net_received::default();
             let r = unsafe {
                 libc::udp_receive(self.raw(), buf.as_mut_ptr().cast(), buf.len(), &mut info, deadline, NO_CANCEL)
             };
@@ -537,14 +537,14 @@ impl UdpSocket {
         let deadline = self.connection.write_timeout.deadline(nonblocking);
         loop {
             let r = unsafe { libc::udp_send_to(self.raw(), &to, buf.as_ptr().cast(), buf.len()) };
-            if !failed_with(r, libc::N_ERR_NOT_READY) {
+            if !failed_with(r, libc::KABI_ERR_NOT_READY) {
                 return cvt(r).map(|n| n as usize);
             }
             if nonblocking {
                 return Err(io::Error::from(io::ErrorKind::WouldBlock));
             }
-            match unsafe { libc::n_net_wait(self.raw(), libc::N_EVENT_SENDABLE, deadline, NO_CANCEL) } {
-                0 => return Err(error(-(libc::N_ERR_TIMEOUT as libc::n_result))),
+            match unsafe { libc::n_net_wait(self.raw(), libc::KABI_EVENT_SENDABLE, deadline, NO_CANCEL) } {
+                0 => return Err(error(-(libc::KABI_ERR_TIMEOUT as libc::n_result))),
                 w => cvt(w)?,
             };
         }
@@ -705,7 +705,7 @@ impl fmt::Debug for UdpSocket {
 }
 
 pub struct LookupHost {
-    addresses: crate::vec::IntoIter<libc::n_net_ip>,
+    addresses: crate::vec::IntoIter<libc::kabi_net_ip>,
     port: u16,
 }
 
@@ -720,9 +720,9 @@ impl Iterator for LookupHost {
 pub fn lookup_host(host: &str, port: u16) -> io::Result<LookupHost> {
     let name = crate::ffi::CString::new(host)
         .map_err(|_| io::const_error!(io::ErrorKind::InvalidInput, "host name contains NUL"))?;
-    let mut ips = vec![libc::n_net_ip::default(); 16];
+    let mut ips = vec![libc::kabi_net_ip::default(); 16];
     loop {
-        let mut result = libc::n_dns_result::default();
+        let mut result = libc::kabi_dns_result::default();
         cvt(unsafe {
             libc::net_resolve(name.as_ptr(), 0, ips.as_mut_ptr(), ips.len(), &mut result, crate::ptr::null(), NO_CANCEL)
         })?;
@@ -731,6 +731,6 @@ pub fn lookup_host(host: &str, port: u16) -> io::Result<LookupHost> {
             ips.truncate(count);
             return Ok(LookupHost { addresses: ips.into_iter(), port });
         }
-        ips.resize(count, libc::n_net_ip::default());
+        ips.resize(count, libc::kabi_net_ip::default());
     }
 }
