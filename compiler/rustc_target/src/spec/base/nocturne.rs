@@ -21,11 +21,11 @@ pub(crate) fn opts() -> TargetOptions {
         executables: true,
         dynamic_linking: true,
         rust_dylibs: false,
-        // イメージの名は <名>.NOS（docs/nos.md の 10 章）。オブジェクト、アーカイブ、rlib は組みの道具の形式で、
-        // 名は .o、.a、.rlib のまま。
+        // イメージの拡張子は種類ごと：プログラムは <名>.NOS、ライブラリー（cdylib と proc-macro）は <名>.NLIB
+        // （docs/nos.md の 10 章）。オブジェクト、アーカイブ、rlib は組みの道具の形式で、名は .o、.a、.rlib のまま。
         exe_suffix: ".NOS".into(),
         dll_prefix: "".into(),
-        dll_suffix: ".NOS".into(),
+        dll_suffix: ".NLIB".into(),
         // C ライブラリーはいつもイメージの中に結ぶ写し（SDK の libc.a）。
         crt_static_default: true,
         crt_static_respected: true,
