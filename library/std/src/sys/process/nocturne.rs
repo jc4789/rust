@@ -125,8 +125,8 @@ impl Command {
         self.cwd.as_ref().map(|cs| Path::new(cs))
     }
 
-    /// プログラムの完全なパス：名だけなら `find_program`（システムのフォルダー、次にプログラムの
-    /// フォルダー）、ほかは今のフォルダーで完全にする。
+    /// プログラムの完全なパス：名だけなら `find_program`（パッケージが宣言するコマンドの名前）、ほかは
+    /// 今のフォルダーで完全にする。
     fn program_path(&self) -> io::Result<CString> {
         let name = cstring(&self.program)?;
         // find_program は入らないパスを「無い」と言う：プログラムの名より十分に長い場所を渡す。
