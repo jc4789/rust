@@ -1969,9 +1969,10 @@ impl<'a> Linker for BpfLinker<'a> {
 }
 
 /// Nocturne の .NOS のリンカー nos-link（Nocturne の docs/nos.md）。`is_cc` の時は clang の Nocturne の driver を
-/// 通す：driver が SDK の crt1.o と C ライブラリーを足し、nos-link の `--kind`（`-shared` で library）と `--entry` を
-/// 決める。nos-link は不要セクションの削除をいつも行い、イメージは自分の中で名前を解決するので、GNU の ld の
-/// 引数（`--gc-sections`、`--as-needed`、`-z`、`--eh-frame-hdr`、`--whole-archive`）は無い。
+/// 通す：driver が SDK の crt1.o と中核のライブラリーを足し、nos-link の `--kind`（`-shared` で library）と
+/// `--entry` を決める。nos-link は不要セクションの削除をいつも行い、リンクの入力のライブラリー（.NLIB）からは
+/// 使う名前だけをインポートにするので、GNU の ld の引数（`--gc-sections`、`--as-needed`、`-z`、`--eh-frame-hdr`、
+/// `--whole-archive`）は無い。
 struct NosLinker<'a> {
     cmd: Command,
     sess: &'a Session,
@@ -2057,7 +2058,7 @@ impl<'a> Linker for NosLinker<'a> {
         self.link_arg(format!("--kind={kind}"));
     }
 
-    // .NOS には結ぶ相手のライブラリーのイメージが無い：名前のライブラリーは -L のフォルダーの lib<名>.a。
+    // 名前のライブラリーは、nos-link が -L のフォルダーから <名>.NLIB を、無ければ lib<名>.a を探す。
     fn link_dylib_by_name(&mut self, name: &str, verbatim: bool, _as_needed: bool) {
         self.link_staticlib_by_name(name, verbatim, false);
     }
@@ -2124,16 +2125,16 @@ impl<'a> Linker for NosLinker<'a> {
         }
     }
 
-    // エクスポートは名前の一覧（nos-link の --exports、一行に「プロバイダー シンボル」）。プロセスの library
-    // だけが持つ：program は持たず、ドライバーはカーネルの名前をインポートするだけ（docs/nos.md の 5.4）。
+    // エクスポートは名前の一覧（nos-link の --exports、一行に「プロバイダー シンボル」）。プロセスの library と、
+    // -Z export-executable-symbols の program（読み込むプラグインに名前を提供する）が持つ。ドライバーはカーネルの
+    // 名前をインポートするだけ（docs/nos.md の 5.4）。
     fn export_symbols(&mut self, tmpdir: &Path, crate_type: CrateType, symbols: &[SymbolExport]) {
         match crate_type {
             CrateType::Cdylib | CrateType::ProcMacro | CrateType::Dylib | CrateType::Sdylib => {}
             CrateType::Executable => {
-                if self.sess.opts.unstable_opts.export_executable_symbols {
-                    self.sess.dcx().fatal(".NOS の program はエクスポートを持たない");
+                if !self.sess.opts.unstable_opts.export_executable_symbols {
+                    return;
                 }
-                return;
             }
             CrateType::Rlib | CrateType::StaticLib => return,
         }

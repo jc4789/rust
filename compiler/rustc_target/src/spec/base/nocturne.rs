@@ -1,13 +1,16 @@
 //! Nocturne OS：自前のネイティブ ABI を持つ OS。UNIX でも POSIX でもないので `families` は空。
 //!
 //! オブジェクト、アーカイブ、イメージは .NOS（Nocturne の docs/nos.md）。rustc は C のプログラムと同じく clang の
-//! Nocturne の driver を結合の道具として起こし、driver が SDK の crt1.o、C ライブラリー（`-lc`）、compiler-rt の
-//! builtins、libunwind を足して nos-link を呼ぶ。実行ファイルは program、cdylib と proc-macro は library
-//! （`-shared`）で、library のエクスポートは rustc が書く nos-link の一覧（プロバイダーは crate の名）。nos-link は
-//! プログラムの名前をプログラムの中だけで解決するので、Rust の dylib（プログラムが結ぶ相手）は作らない。
+//! Nocturne の driver を結合の道具として起こし、driver が SDK の crt1.o（プログラムだけ）、中核のライブラリー
+//! `core.NLIB`、`libc.a`、compiler-rt の builtins を足して nos-link を呼ぶ。std は静的に結び、OS の機能は libc の結びの
+//! 先、`core.NLIB` のエクスポートをインポートで呼ぶ。アンワインダーは C++ のランタイム `cxx.NLIB` の中にあり、
+//! `unwind` の crate がそれを結ぶ。実行ファイルは program、cdylib と proc-macro は library（`-shared`）で、エクスポートは
+//! rustc が書く nos-link の一覧（プロバイダーは crate の名）。Rust の ABI はコンパイラーの版の間で変わるので、
+//! イメージをまたぐ結び付けは C の呼び出し規約の契約だけにし、Rust の dylib は作らない。
 
 use crate::spec::{
-    BinaryFormat, Cc, LinkerFlavor, Os, PanicStrategy, RelocModel, TargetOptions, TlsModel,
+    BinaryFormat, Cc, LinkerFlavor, Os, PanicStrategy, RelocModel, RelroLevel, TargetOptions,
+    TlsModel,
 };
 
 pub(crate) fn opts() -> TargetOptions {
@@ -26,10 +29,14 @@ pub(crate) fn opts() -> TargetOptions {
         exe_suffix: ".NOS".into(),
         dll_prefix: "".into(),
         dll_suffix: ".NLIB".into(),
-        // C ライブラリーはいつもイメージの中に結ぶ写し（SDK の libc.a）。
-        crt_static_default: true,
-        crt_static_respected: true,
-        crt_static_allows_dylibs: true,
+        // C ライブラリーはいつも共有ライブラリー core.NLIB で、静的に結ぶ形は無い（crt-static は偽で、変えられない）。
+        crt_static_default: false,
+        crt_static_respected: false,
+        // イメージの外にありうる関数の呼び出しはサンクを通さずスロットを呼ぶ（clang の -fno-plt と同じ）。行き先が
+        // イメージの中なら、nos-link が直接の呼び出しに書き換える。RELOCATED のリージョンはリロケーションの後に
+        // 読み取り専用でマップする（docs/nos.md の 5.2）。
+        plt_by_default: false,
+        relro_level: RelroLevel::Full,
         has_thread_local: true,
         // TLS のシンボルはエクスポートにならない（docs/nos.md の 5.5）。
         dll_tls_export: false,
@@ -39,7 +46,8 @@ pub(crate) fn opts() -> TargetOptions {
         tls_model: TlsModel::GeneralDynamic,
         position_independent_executables: true,
         static_position_independent_executables: true,
-        // 巻き戻しは libunwind が、イメージのアンワインドの索引（nos-link が FDE から作る）で表を引く。
+        // 巻き戻しは cxx.NLIB の libunwind が、イメージのアンワインドの索引（nos-link が FDE から作る）で表を引く。
+        // panic はイメージをまたがない。
         panic_strategy: PanicStrategy::Unwind,
         default_uwtable: true,
         ..Default::default()

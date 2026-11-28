@@ -245,7 +245,8 @@ unsafe extern "C" {}
 #[link(name = "unwind")]
 unsafe extern "C" {}
 
-// Nocturne の SDK の LLVM の libunwind（C ライブラリーと一緒に組む静的なライブラリー）。
+// Nocturne の C++ のランタイム cxx.NLIB（SDK の Lib）の中の libunwind。プロセスに一つの共有ライブラリーで、
+// アンワインダーはこの中にだけある。
 #[cfg(target_os = "nocturne")]
-#[link(name = "unwind")]
+#[link(name = "cxx")]
 unsafe extern "C" {}

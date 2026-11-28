@@ -171,6 +171,13 @@ impl Command {
         for &(n, h) in &self.passed {
             handles[n as usize] = h;
         }
+        // 実行できる記憶を新しく作る権利（N_CAP_EXECUTE）を持てば、子にも渡す（C の n_program_run と同じ）：
+        // cargo run、ビルドスクリプト、rustc が組んだプログラムは、インストールされていない文書のイメージで、起動に
+        // この権利が要る。子は能力を種類で引く（n_cap_find）ので、渡した番号の後ろに足す。
+        let execute = unsafe { libc::n_cap_find(libc::N_CAP_EXECUTE) } as RawHandle;
+        if execute >= 0 && !handles.contains(&execute) {
+            handles.push(execute);
+        }
 
         let argument_pointers: Vec<*const c_char> =
             arguments.iter().map(|a| a.as_ptr()).chain([crate::ptr::null()]).collect();
