@@ -1,4 +1,4 @@
-//! アプリの起動（docs/nocturne-native-abi.md §5）：`n_app_launch` と `struct kabi_launch`。
+//! アプリの起動（docs/nocturne-native-abi.md §5）：`n_app_launch` と `struct n_launch`。
 //!
 //! fork と exec は無い。子は引数の列、環境の列、入力・出力・記録の流れ、引き渡すハンドルの表、
 //! 今のフォルダー、端末へつながる流れを型のある欄で受ける。管は channel の対（`sys::pipe`）。終わりは
@@ -6,7 +6,7 @@
 
 use super::env::{CommandEnv, CommandEnvs, CommandResolvedEnvs};
 pub use crate::ffi::OsString as EnvKey;
-use crate::ffi::{CString, OsStr, OsString, c_char};
+use crate::ffi::{OsStr, OsString};
 use crate::num::NonZero;
 use crate::os::nocturne::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle, RawHandle};
 use crate::os::nocturne::process::{AppEnd, AppPlace, AppRegion, AppResource, AppStopReason};
@@ -15,7 +15,7 @@ use crate::process::StdioPipes;
 use crate::sync::Arc;
 use crate::sys::fs::File;
 use crate::sys::pal::stream::{Standard, Stream};
-use crate::sys::pal::{cvt, error, failed_with, with_complete_path};
+use crate::sys::pal::{cvt, error, failed_with, handle, text, with_complete_path};
 use crate::sys::pipe::{Pipe, pipe};
 use crate::{fmt, io};
 
@@ -125,37 +125,36 @@ impl Command {
         self.cwd.as_ref().map(|cs| Path::new(cs))
     }
 
-    /// プログラムの完全なパス：名だけなら `find_program`（パッケージが宣言するコマンドの名前）、ほかは
+    /// プログラムの完全なパス：名だけなら `n_find_program`（パッケージが宣言するコマンドの名前）、ほかは
     /// 今のフォルダーで完全にする。
-    fn program_path(&self) -> io::Result<CString> {
-        let name = cstring(&self.program)?;
-        // find_program は入らないパスを「無い」と言う：プログラムの名より十分に長い場所を渡す。
-        let mut full: Vec<c_char> = vec![0; name.as_bytes().len() + 32 * 1024];
-        if !unsafe { libc::find_program(name.as_ptr(), full.as_mut_ptr(), full.len()) } {
-            return Err(io::const_error!(io::ErrorKind::NotFound, "program not found"));
-        }
-        Ok(unsafe { crate::ffi::CStr::from_ptr(full.as_ptr()) }.to_owned())
+    fn program_path(&self) -> io::Result<Vec<u8>> {
+        let name = self.program.as_encoded_bytes();
+        text(&mut |p, cap| unsafe { libc::n_find_program(name.as_ptr(), name.len(), p, cap) }).map_err(|e| {
+            if e.raw_os_error() == Some(libc::N_ERR_NOT_FOUND as i32) {
+                io::const_error!(io::ErrorKind::NotFound, "program not found")
+            } else {
+                e
+            }
+        })
     }
 
     pub fn spawn(&mut self, default: Stdio, needs_stdin: bool) -> io::Result<(Process, StdioPipes)> {
         let path = self.program_path()?;
-        let arguments = self.args.iter().map(|a| cstring(a)).collect::<io::Result<Vec<_>>>()?;
-        let environment = self
-            .env
-            .capture()
-            .into_iter()
-            .map(|(k, v)| {
-                let mut kv = k.into_encoded_bytes();
-                kv.push(b'=');
-                kv.extend_from_slice(v.as_encoded_bytes());
-                CString::new(kv).map_err(|_| nul_error())
-            })
-            .collect::<io::Result<Vec<_>>>()?;
+        // 引数と環境は、各項の後ろに 0 の byte を置いて並べた文。
+        let mut arguments = Vec::new();
+        for a in &self.args {
+            push_item(&mut arguments, a.as_encoded_bytes())?;
+        }
+        let mut environment = Vec::new();
+        for (k, v) in self.env.capture() {
+            let mut kv = k.into_encoded_bytes();
+            kv.push(b'=');
+            kv.extend_from_slice(v.as_encoded_bytes());
+            push_item(&mut environment, &kv)?;
+        }
         let folder = match &self.cwd {
-            Some(dir) => Some(with_complete_path(Path::new(dir), &|full| {
-                Ok(unsafe { crate::ffi::CStr::from_ptr(full) }.to_owned())
-            })?),
-            None => None,
+            Some(dir) => with_complete_path(Path::new(dir), &|full| Ok(full.to_vec()))?,
+            None => Vec::new(),
         };
 
         let stdin = self.stdin.as_ref().unwrap_or(if needs_stdin { &default } else { &Stdio::Null });
@@ -167,55 +166,53 @@ impl Command {
         let (h2, k2) = stderr.child_end(Standard::Log, &mut |p| ours.stderr = Some(p))?;
 
         let count = self.passed.iter().map(|&(n, _)| n as usize + 1).max().unwrap_or(0);
-        let mut handles = vec![-1 as RawHandle; count];
+        let mut handles = vec![handle(-1); count];
         for &(n, h) in &self.passed {
-            handles[n as usize] = h;
-        }
-        // 実行できる記憶を新しく作る権利（KABI_CAP_EXECUTE）を持てば、子にも渡す（C の n_program_run と同じ）：
-        // cargo run、ビルドスクリプト、rustc が組んだプログラムは、インストールされていない文書のイメージで、起動に
-        // この権利が要る。子は能力を種類で引く（n_cap_find）ので、渡した番号の後ろに足す。
-        let execute = unsafe { libc::n_cap_find(libc::KABI_CAP_EXECUTE) } as RawHandle;
-        if execute >= 0 && !handles.contains(&execute) {
-            handles.push(execute);
+            handles[n as usize] = handle(h);
         }
 
-        let argument_pointers: Vec<*const c_char> =
-            arguments.iter().map(|a| a.as_ptr()).chain([crate::ptr::null()]).collect();
-        let environment_pointers: Vec<*const c_char> =
-            environment.iter().map(|e| e.as_ptr()).chain([crate::ptr::null()]).collect();
-        let mut launch = libc::kabi_launch {
-            arguments: argument_pointers.as_ptr(),
-            environment: environment_pointers.as_ptr(),
+        let (input, output, log) = (handle(h0), handle(h1), handle(h2));
+        let launch = libc::n_launch {
+            arguments: arguments.as_ptr(),
+            arguments_bytes: arguments.len() as u64,
+            environment: environment.as_ptr(),
+            environment_bytes: environment.len() as u64,
             handles: handles.as_ptr(),
-            argument_count: arguments.len() as u32,
-            environment_count: environment.len() as u32,
-            handle_count: handles.len() as u32,
-            folder: folder.as_ref().map_or(crate::ptr::null(), |f| f.as_ptr()),
-            input: h0,
-            output: h1,
-            log: h2,
-            interrupts: -1,
-            identity_grant: -1,
+            handles_count: handles.len() as u64,
+            folder: folder.as_ptr(),
+            folder_bytes: folder.len() as u64,
+            input,
+            output,
+            log,
+            interrupts: handle(-1),
+            identity_grant: handle(-1),
+            table: handle(-1),
+            // 子のどの流れが端末へつながるか（このアプリの端末の流れを渡したもの）。
+            terminal: unsafe { libc::n_launch_terminal(input, output, log) },
+            // 実行できる記憶を新しく作る権利を持てば、子にも渡す：cargo run、ビルドスクリプト、rustc が組んだプログラムは
+            // 登録されていない文書のイメージで、起動にこの権利が要る。
+            options: libc::N_LAUNCH_OPTIONS_EXECUTE,
             ..Default::default()
         };
-        // 子のどの流れが端末へつながるか（このアプリの端末の流れを渡したもの）。
-        launch.terminal = unsafe { libc::n_launch_terminal(&launch) };
-        let app = unsafe { libc::n_app_launch(path.as_ptr(), &launch) };
+        let mut app = libc::n_app { handle: -1 };
+        let r = unsafe { libc::n_app_launch(path.as_ptr(), path.len(), &launch, &mut app) };
         // 子は自分の参照を持つ：新しい管の子の端はここで閉じる。
         drop((k0, k1, k2));
-        let app = cvt(app as libc::n_result)?;
+        cvt(r)?;
         // SAFETY: n_app_launch が開いたアプリのハンドルで、ほかに持ち主は無い。
-        let handle = unsafe { OwnedHandle::from_raw_handle(app as RawHandle) };
+        let handle = unsafe { OwnedHandle::from_raw_handle(app.handle) };
         Ok((Process { handle, status: None }, ours))
     }
 }
 
-fn nul_error() -> io::Error {
-    io::const_error!(io::ErrorKind::InvalidInput, "nul byte found in provided data")
-}
-
-fn cstring(s: &OsStr) -> io::Result<CString> {
-    CString::new(s.as_encoded_bytes()).map_err(|_| nul_error())
+/// `item` と 0 の byte を `list` に足す。項に 0 の byte があれば区切りと見分けられない。
+fn push_item(list: &mut Vec<u8>, item: &[u8]) -> io::Result<()> {
+    if item.contains(&0) {
+        return Err(io::const_error!(io::ErrorKind::InvalidInput, "nul byte found in provided data"));
+    }
+    list.extend_from_slice(item);
+    list.push(0);
+    Ok(())
 }
 
 impl Stdio {
@@ -334,7 +331,7 @@ impl fmt::Debug for Command {
     }
 }
 
-/// アプリの終わり方（`n_app_result` の `struct kabi_app_end`）。成功は自分で code 0 で終わった時だけ。
+/// アプリの終わり方（`n_app_result` の `struct n_app_end`）。成功は自分で code 0 で終わった時だけ。
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
 pub struct ExitStatus(AppEnd);
 
@@ -392,50 +389,51 @@ impl ExitStatusError {
     }
 }
 
-/// `n_app_result` が書いた終わり方を読む。核と libc の世代は起動の時に合わせてあるので、知らない値は
-/// 核の誤りで、待ちの誤りとして返す。
-fn read_end(end: &libc::kabi_app_end) -> io::Result<AppEnd> {
+/// `n_app_result` が書いた終わり方を読む。カーネルと中核のライブラリーは起動の時に合わせてあるので、知らない値は
+/// カーネルの誤りで、待ちの誤りとして返す。
+fn read_end(end: &libc::n_app_end) -> io::Result<AppEnd> {
     let unknown = || io::const_error!(io::ErrorKind::InvalidData, "n_app_result wrote an unknown end");
-    let place = |at: &libc::kabi_app_place| AppPlace { thread: at.thread, instruction: at.rip, cpu: at.cpu };
-    let u = &end.anon1;
-    // SAFETY: kind が、核が union のどの欄を書いたかを言う。
+    let place = |at: &libc::n_app_place| AppPlace { thread: at.thread, instruction: at.address, cpu: at.cpu };
+    let u = &end.how;
+    // SAFETY: kind が、カーネルが union のどの欄を書いたかを言う。
     Ok(unsafe {
         match end.kind {
-            libc::KABI_APP_END_EXITED => AppEnd::Exited(u.exited.code),
-            libc::KABI_APP_END_ABORTED => AppEnd::Aborted { thread: u.aborted.thread, from: u.aborted.from },
-            libc::KABI_APP_END_FAULT => AppEnd::Fault {
+            libc::n_app_end_kind::EXITED => AppEnd::Exited(u.exited.code),
+            libc::n_app_end_kind::ABORTED => AppEnd::Aborted { thread: u.aborted.thread, from: u.aborted.from },
+            libc::n_app_end_kind::FAULT => AppEnd::Fault {
                 at: place(&u.fault.at),
                 address: u.fault.address,
                 error: u.fault.error,
                 vector: u.fault.vector,
             },
-            libc::KABI_APP_END_RESOURCE => AppEnd::Resource {
+            libc::n_app_end_kind::RESOURCE => AppEnd::Resource {
                 at: place(&u.resource.at),
                 address: u.resource.address,
                 resource: match u.resource.resource {
-                    libc::KABI_APP_RESOURCE_STACK => AppResource::Stack,
-                    libc::KABI_APP_RESOURCE_MEMORY => AppResource::Memory(match u.resource.region {
-                        libc::KABI_APP_REGION_IMAGE => AppRegion::Image,
-                        libc::KABI_APP_REGION_STACK => AppRegion::Stack,
-                        libc::KABI_APP_REGION_SHARED => AppRegion::Shared,
-                        libc::KABI_APP_REGION_RESERVED => AppRegion::Reserved,
+                    libc::n_app_resource::STACK => AppResource::Stack,
+                    libc::n_app_resource::MEMORY => AppResource::Memory(match u.resource.region {
+                        libc::n_app_region::UNKNOWN => AppRegion::Unknown,
+                        libc::n_app_region::IMAGE => AppRegion::Image,
+                        libc::n_app_region::STACK => AppRegion::Stack,
+                        libc::n_app_region::SHARED => AppRegion::Shared,
+                        libc::n_app_region::RESERVATION => AppRegion::Reserved,
                         _ => return Err(unknown()),
                     }),
                     _ => return Err(unknown()),
                 },
             },
-            libc::KABI_APP_END_FOREIGN_CALL => {
+            libc::n_app_end_kind::FOREIGN_CALL => {
                 AppEnd::ForeignCall { at: place(&u.foreign_call.at), call: u.foreign_call.call }
             }
-            libc::KABI_APP_END_STOPPED => AppEnd::Stopped {
+            libc::n_app_end_kind::STOPPED => AppEnd::Stopped {
                 reason: match u.stopped.reason {
-                    libc::KABI_APP_STOP_ASKED => AppStopReason::Asked,
-                    libc::KABI_APP_STOP_SESSION => AppStopReason::Session,
-                    libc::KABI_APP_STOP_POWER => AppStopReason::Power,
+                    libc::n_app_stop_reason::ASKED => AppStopReason::Asked,
+                    libc::n_app_stop_reason::SESSION => AppStopReason::Session,
+                    libc::n_app_stop_reason::POWER => AppStopReason::Power,
                     _ => return Err(unknown()),
                 },
                 by_app: u.stopped.by_app,
-                by_program: u.stopped.by_program.map(|c| c as u8),
+                by_program: u.stopped.by_program,
                 asked_app: u.stopped.asked_app,
             },
             _ => return Err(unknown()),
@@ -473,27 +471,33 @@ impl Process {
         self.handle.as_handle()
     }
 
-    pub fn id(&self) -> u32 {
-        unsafe { libc::n_app_id(self.handle.as_raw_handle()) as u32 }
+    fn app(&self) -> libc::n_app {
+        libc::n_app { handle: self.handle.as_raw_handle() }
     }
 
-    /// 子と、子が起こしたアプリを全部止める（`KABI_APP_STOP_TREE`）。
+    pub fn id(&self) -> u32 {
+        let mut id = 0u64;
+        unsafe { libc::n_app_id(self.app(), &mut id) };
+        id as u32
+    }
+
+    /// 子と、子が起動したアプリを全部止める（`n_app_stop` の tree）。
     pub fn kill(&mut self) -> io::Result<()> {
         if self.status.is_some() {
             return Ok(());
         }
-        let r = unsafe { libc::n_app_stop(self.handle.as_raw_handle(), libc::KABI_APP_STOP_TREE as i32) };
+        let r = unsafe { libc::n_app_stop(self.app(), libc::n_app_stop_options::TREE) };
         // もう終わっていれば止めるものは無い。
-        if failed_with(r, libc::KABI_ERR_NO_APP) { Ok(()) } else { cvt(r).map(|_| ()) }
+        if failed_with(r, libc::N_ERR_NO_APP) { Ok(()) } else { cvt(r).map(|_| ()) }
     }
 
     fn result(&mut self, deadline: u64) -> io::Result<Option<ExitStatus>> {
         if let Some(status) = self.status {
             return Ok(Some(status));
         }
-        let mut end = libc::kabi_app_end::default();
-        let r = unsafe { libc::n_app_result(self.handle.as_raw_handle(), deadline, &mut end) };
-        if failed_with(r, libc::KABI_ERR_NOT_READY) || failed_with(r, libc::KABI_ERR_TIMEOUT) {
+        let mut end = libc::n_app_end::default();
+        let r = unsafe { libc::n_app_result(self.app(), deadline, &mut end) };
+        if failed_with(r, libc::N_ERR_NOT_READY) || failed_with(r, libc::N_ERR_TIMEOUT) {
             return Ok(None);
         }
         if r < 0 {
@@ -505,7 +509,7 @@ impl Process {
 
     pub fn wait(&mut self) -> io::Result<ExitStatus> {
         loop {
-            if let Some(status) = self.result(libc::KABI_CLOCK_NEVER)? {
+            if let Some(status) = self.result(libc::N_CLOCK_NEVER)? {
                 return Ok(status);
             }
         }
@@ -546,30 +550,30 @@ impl<'a> fmt::Debug for CommandArgs<'a> {
     }
 }
 
-/// 二つの管を同時に読む：子がどちらかを満たして止まらないように、イベント待ち行列で両方を待つ。
+/// 二つの管を同時に読む：子がどちらかを満たして止まらないように、イベントキューで両方を待つ。
 pub fn read_output(
     out: ChildPipe,
     stdout: &mut Vec<u8>,
     err: ChildPipe,
     stderr: &mut Vec<u8>,
 ) -> io::Result<()> {
-    let q = cvt(unsafe { libc::n_events_create() } as libc::n_result)?;
+    let mut queue = libc::n_events { handle: -1 };
+    cvt(unsafe { libc::n_events_create(&mut queue) })?;
     // SAFETY: n_events_create が開いたハンドル。
-    let q = unsafe { OwnedHandle::from_raw_handle(q as RawHandle) };
-    let interest = libc::KABI_EVENT_RECEIVABLE | libc::KABI_EVENT_CLOSED;
+    let _owner = unsafe { OwnedHandle::from_raw_handle(queue.handle) };
+    let interest = libc::N_EVENT_RECEIVABLE | libc::N_EVENT_CLOSED;
     let pipes = [(&out, 0u64), (&err, 1u64)];
     for (pipe, token) in pipes {
-        cvt(unsafe {
-            libc::n_events_watch(q.as_raw_handle(), pipe.as_handle().as_raw_handle(), interest, token)
-        })?;
+        cvt(unsafe { libc::n_events_watch(queue, handle(pipe.as_handle().as_raw_handle()), interest, token) })?;
     }
     let mut open = [true, true];
-    let mut events = [libc::kabi_event::default(); 2];
+    let empty = libc::n_notification { token: 0, events: libc::n_event(0), reserved: 0, time: 0 };
+    let mut notifications = [empty; 2];
     while open[0] || open[1] {
         let n = cvt(unsafe {
-            libc::n_events_wait(q.as_raw_handle(), events.as_mut_ptr(), events.len(), libc::KABI_CLOCK_NEVER)
+            libc::n_events_wait(queue, notifications.as_mut_ptr(), notifications.len(), libc::N_CLOCK_NEVER)
         })? as usize;
-        for e in &events[..n] {
+        for e in &notifications[..n] {
             let i = e.token as usize;
             if !open[i] {
                 continue;
@@ -577,7 +581,7 @@ pub fn read_output(
             let (pipe, buf) = if i == 0 { (&out, &mut *stdout) } else { (&err, &mut *stderr) };
             if !pipe.read_available(buf)? {
                 open[i] = false;
-                cvt(unsafe { libc::n_events_unwatch(q.as_raw_handle(), e.token) })?;
+                cvt(unsafe { libc::n_events_unwatch(queue, e.token) })?;
             }
         }
     }

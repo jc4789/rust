@@ -1,4 +1,4 @@
-//! 標準の入出力：起こした者が名付けた入力・出力・記録の流れ（`struct kabi_start`、
+//! 標準の入出力：起動元が名付けた入力・出力・記録の流れ（`n_input`・`n_output`・`n_log`、
 //! docs/nocturne-native-abi.md §5）。
 //!
 //! 端末やシェルの管（channel）、`> 名` の文書、コンソールのどれもが来る。渡されなかった流れは、読めば
@@ -71,7 +71,7 @@ impl io::Write for Stderr {
 pub const STDIN_BUF_SIZE: usize = crate::sys::io::DEFAULT_BUF_SIZE;
 
 pub fn is_ebadf(err: &io::Error) -> bool {
-    err.raw_os_error() == Some(libc::KABI_ERR_NO_HANDLE as i32)
+    err.raw_os_error() == Some(libc::N_ERR_NO_HANDLE as i32)
 }
 
 pub fn panic_output() -> Option<impl io::Write> {

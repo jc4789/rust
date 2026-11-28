@@ -1,4 +1,4 @@
-//! 番地の待ち（`wait_on_address`・`wake_address`、docs/nocturne-native-abi.md §7）の上の futex。std の
+//! 番地の待ち（`n_wait_on_address`・`n_wake_address`、docs/nocturne-native-abi.md §7）の上の futex。std の
 //! `Mutex`、`Condvar`、`RwLock`、`Once`、スレッドの parker はこれで建つ。
 
 use crate::sync::atomic::Atomic;
@@ -18,18 +18,18 @@ pub type SmallPrimitive = u32;
 /// 理由の無い戻り）は true。
 pub fn futex_wait(futex: &Atomic<u32>, expected: u32, timeout: Option<Duration>) -> bool {
     let deadline = crate::sys::pal::deadline(timeout);
-    let r = unsafe { libc::wait_on_address(futex.as_ptr(), expected, deadline) };
-    !crate::sys::pal::failed_with(r, libc::KABI_ERR_TIMEOUT)
+    let r = unsafe { libc::n_wait_on_address(futex.as_ptr().addr(), expected, deadline) };
+    !crate::sys::pal::failed_with(r, libc::N_ERR_TIMEOUT)
 }
 
 /// この futex で待つスレッドを一つ起こす。起こしたら true。
 #[inline]
 pub fn futex_wake(futex: &Atomic<u32>) -> bool {
-    unsafe { libc::wake_address(futex.as_ptr(), 1) > 0 }
+    unsafe { libc::n_wake_address(futex.as_ptr().addr(), 1) > 0 }
 }
 
 /// この futex で待つスレッドを全部起こす（数 0 は全部）。
 #[inline]
 pub fn futex_wake_all(futex: &Atomic<u32>) {
-    unsafe { libc::wake_address(futex.as_ptr(), 0) };
+    unsafe { libc::n_wake_address(futex.as_ptr().addr(), 0) };
 }

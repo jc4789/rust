@@ -48,15 +48,15 @@ impl BorrowedHandle<'_> {
         Self { handle: ValidRawHandle::new(handle).expect("handle != -1"), _phantom: PhantomData }
     }
 
-    /// ハンドルの種類（`KABI_KIND_*`）。
+    /// ハンドルの種類（中核の契約の `kind` の値）。
     #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
     pub fn kind(&self) -> io::Result<u32> {
-        crate::sys::cvt(unsafe { libc::n_handle_kind(self.as_raw_handle()) }).map(|k| k as u32)
+        crate::sys::cvt(unsafe { libc::n_handle_kind(crate::sys::handle(self.as_raw_handle())) }).map(|k| k as u32)
     }
 }
 
 impl OwnedHandle {
-    /// ハンドルの種類（`KABI_KIND_*`）。
+    /// ハンドルの種類（中核の契約の `kind` の値）。
     #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
     pub fn kind(&self) -> io::Result<u32> {
         self.as_handle().kind()
@@ -180,7 +180,7 @@ impl Drop for OwnedHandle {
     #[inline]
     fn drop(&mut self) {
         // 持つのは開いたハンドルだけなので、閉じる失敗は起きない。
-        unsafe { libc::n_handle_close(self.handle.as_inner()) };
+        unsafe { libc::n_handle_close(crate::sys::handle(self.handle.as_inner())) };
     }
 }
 
@@ -236,7 +236,7 @@ macro_rules! borrows_handle {
 
 borrows_handle! {
     fs::File => |f| f.as_inner().as_handle(),
-    // 標準の入出力は起こした者が名付けた流れで、アプリの寿命の間ある。渡されなかった流れは
+    // 標準の入出力は起動元が名付けた流れで、アプリの寿命の間ある。渡されなかった流れは
     // `stream::ABSENT`（開いたハンドルではない番号）。
     io::Stdin => |_s| unsafe { BorrowedHandle::borrow_raw(Standard::Input.raw()) },
     io::StdinLock<'_> => |_s| unsafe { BorrowedHandle::borrow_raw(Standard::Input.raw()) },
@@ -244,7 +244,7 @@ borrows_handle! {
     io::StdoutLock<'_> => |_s| unsafe { BorrowedHandle::borrow_raw(Standard::Output.raw()) },
     io::Stderr => |_s| unsafe { BorrowedHandle::borrow_raw(Standard::Log.raw()) },
     io::StderrLock<'_> => |_s| unsafe { BorrowedHandle::borrow_raw(Standard::Log.raw()) },
-    // 子のアプリとの channel、名の無い管、子のアプリ（KABI_KIND_APP）。
+    // 子のアプリとの channel、名の無い管、子のアプリ（種類 app）。
     process::ChildStdin => |c| c.as_inner().as_handle(),
     process::ChildStdout => |c| c.as_inner().as_handle(),
     process::ChildStderr => |c| c.as_inner().as_handle(),

@@ -13,10 +13,11 @@ use crate::sys::pal::stream::Stream;
 pub struct Pipe(Arc<Stream>);
 
 pub fn pipe() -> io::Result<(Pipe, Pipe)> {
-    let mut ends = [0 as libc::n_handle; 2];
-    cvt(unsafe { libc::n_channel_pair(ends.as_mut_ptr()) })?;
+    let mut other = libc::n_channel { handle: -1 };
+    let mut first = libc::n_channel { handle: -1 };
+    cvt(unsafe { libc::n_channel_pair(&mut other, &mut first) })?;
     // SAFETY: n_channel_pair が開いた二つのハンドルで、ほかに持ち主は無い。
-    let (a, b) = unsafe { (OwnedHandle::from_raw_handle(ends[0]), OwnedHandle::from_raw_handle(ends[1])) };
+    let (a, b) = unsafe { (OwnedHandle::from_raw_handle(first.handle), OwnedHandle::from_raw_handle(other.handle)) };
     Ok((Pipe::from_handle(a), Pipe::from_handle(b)))
 }
 

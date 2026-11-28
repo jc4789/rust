@@ -43,22 +43,22 @@ impl CommandExt for process::Command {
     }
 }
 
-/// アプリの終わり方（`n_app_result` が書く `struct kabi_app_end`、docs/nocturne-native-abi.md §5）。
+/// アプリの終わり方（`n_app_result` が書く `struct n_app_end`、docs/nocturne-native-abi.md §5）。
 /// 終わりの原因は一つで、最初に決まったものが残る。
 #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum AppEnd {
-    /// プログラムが自分で終わった（`KABI_APP_END_EXITED`）。値はその code。
+    /// プログラムが自分で終わった（exited）。値はその code。
     Exited(i32),
-    /// プログラムが自分を失敗として打ち切った（`KABI_APP_END_ABORTED`、ISO C の `abort` など）。
+    /// プログラムが自分を失敗として打ち切った（aborted。ISO C の `abort` など）。
     Aborted {
         /// 打ち切ったスレッド。
-        thread: i64,
+        thread: u64,
         /// 打ち切りを呼んだ番地（プログラムが言ったもの）。
         from: u64,
     },
-    /// スレッドの CPU の例外（`KABI_APP_END_FAULT`）。
+    /// スレッドの CPU の例外（fault）。
     Fault {
         /// 例外を起こしたスレッドと命令と CPU。
         at: AppPlace,
@@ -69,7 +69,7 @@ pub enum AppEnd {
         /// 例外の番号（AMD64 APM Vol. 2 Table 8-1）。
         vector: u32,
     },
-    /// スレッドが資源を使い切った（`KABI_APP_END_RESOURCE`）。
+    /// スレッドが資源を使い切った（resource）。
     Resource {
         /// 使い切ったスレッドと命令と CPU。
         at: AppPlace,
@@ -78,23 +78,23 @@ pub enum AppEnd {
         /// 使い切った資源。
         resource: AppResource,
     },
-    /// 入口の像の外から核へ入った（`KABI_APP_END_FOREIGN_CALL`）。
+    /// エントリーイメージの外からカーネルへ入った（foreign_call）。
     ForeignCall {
         /// 入ったスレッドと命令と CPU。
         at: AppPlace,
         /// 呼出しの番号。
         call: u64,
     },
-    /// 止められた（`KABI_APP_END_STOPPED`）。
+    /// 止められた（stopped）。
     Stopped {
         /// わけ。
         reason: AppStopReason,
-        /// 止めたアプリ（`n_app_self` の値）。核が自分で止めたなら 0。
-        by_app: i64,
+        /// 止めたアプリ（`n_app_self` の値）。システムが止めたなら 0。
+        by_app: u64,
         /// 止めたアプリのプログラムの名（NUL で終わる。32 バイトちょうどなら NUL は無い）。
         by_program: [u8; 32],
         /// 止めるように頼まれたアプリ（`n_app_stop` が指したアプリ。木ごとなら木の根）。
-        asked_app: i64,
+        asked_app: u64,
     },
 }
 
@@ -103,50 +103,52 @@ pub enum AppEnd {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct AppPlace {
     /// スレッドの番号。
-    pub thread: i64,
+    pub thread: u64,
     /// 命令の番地。
     pub instruction: u64,
     /// スレッドが走っていた CPU の番号。
     pub cpu: u32,
 }
 
-/// スレッドが使い切る資源（`KABI_APP_RESOURCE_*`）。
+/// スレッドが使い切る資源（中核の契約の `app_resource`）。
 #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum AppResource {
-    /// スタック（`KABI_APP_RESOURCE_STACK`）。
+    /// スタック。
     Stack,
-    /// スレッドが初めて触れた頁に、システムが記憶を割り当てられなかった（`KABI_APP_RESOURCE_MEMORY`）。
+    /// スレッドが初めて触れた頁に、システムが記憶を割り当てられなかった。
     /// 中身は触れた区間。
     Memory(AppRegion),
 }
 
-/// アプリの番地の空間の区間（`KABI_APP_REGION_*`）。
+/// アプリの番地の空間の区間（中核の契約の `app_region`）。
 #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum AppRegion {
-    /// プログラムの像（`KABI_APP_REGION_IMAGE`）。
+    /// どの区間か分からない。
+    Unknown,
+    /// プログラムのイメージ。
     Image,
-    /// スタック（`KABI_APP_REGION_STACK`）。
+    /// スタック。
     Stack,
-    /// 共有の写し（`KABI_APP_REGION_SHARED`）。
+    /// 共有のページのマップ。
     Shared,
-    /// 予約の区間の私的な頁（`KABI_APP_REGION_RESERVED`）。
+    /// 予約の区間の私的な頁。
     Reserved,
 }
 
-/// アプリが止められたわけ（`KABI_APP_STOP_*`）。
+/// アプリが止められたわけ（中核の契約の `app_stop_reason`）。
 #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum AppStopReason {
-    /// アプリが止めた（`n_app_stop`、`KABI_APP_STOP_ASKED`）。
+    /// アプリが止めた（`n_app_stop`）。
     Asked,
-    /// アプリのセッションが終わった（`KABI_APP_STOP_SESSION`）。
+    /// アプリのセッションが終わった。
     Session,
-    /// 電源を切る前か再起動の前に、システムが全部のアプリを止めた（`KABI_APP_STOP_POWER`）。
+    /// 電源を切る前か再起動の前に、システムが全部のアプリを止めた。
     Power,
 }
 
@@ -175,6 +177,7 @@ impl fmt::Display for AppEnd {
                     AppResource::Stack => f.write_str("ran out of stack: ")?,
                     AppResource::Memory(region) => {
                         let region = match region {
+                            AppRegion::Unknown => "address space",
                             AppRegion::Image => "program image",
                             AppRegion::Stack => "stack",
                             AppRegion::Shared => "shared mapping",

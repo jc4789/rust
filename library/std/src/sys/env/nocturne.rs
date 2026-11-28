@@ -1,14 +1,14 @@
 //! Nocturne の環境変数。
 //!
-//! 環境は起動元が渡す `"名前=値"` の列（`struct kabi_launch` の `environment`。中核のライブラリーの
-//! `n_environment`）。std は初めて使う時にそれを自分の表へ読み、`set_var`・`remove_var` はその表を
+//! 環境は起動元が渡す `"名前=値"` の列（`struct n_launch` の `environment`。中核のライブラリーの
+//! `n_environment_count`・`n_environment`）。std は初めて使う時にそれを自分の表へ読み、`set_var`・`remove_var` はその表を
 //! 変える。std が起こす子（`Command`）はこの表を受ける。同じプログラムの C のコードは `getenv` で起動時の
 //! 列を読み、std の変更は見ない。
 
 use core::slice::memchr;
 
 pub use super::common::Env;
-use crate::ffi::{CStr, OsStr, OsString};
+use crate::ffi::{OsStr, OsString};
 use crate::io;
 use crate::sync::Mutex;
 
@@ -30,18 +30,13 @@ fn parse(input: &[u8]) -> Option<(OsString, OsString)> {
 }
 
 fn load() -> Vec<(OsString, OsString)> {
-    let mut vars = Vec::new();
-    // SAFETY: n_environment は中核のライブラリーがプロセスの始まりに受けた、NULL で終わる C の文字列の配列を
-    // 返し、それは消えない。
-    unsafe {
-        let mut p = libc::n_environment();
-        if !p.is_null() {
-            while !(*p).is_null() {
-                if let Some(kv) = parse(CStr::from_ptr(*p).to_bytes()) {
-                    vars.push(kv);
-                }
-                p = p.add(1);
-            }
+    let count = unsafe { libc::n_environment_count() };
+    let mut vars = Vec::with_capacity(count);
+    for i in 0..count {
+        // 起動の欄は消えないので、数より前の番号は読める。
+        let Ok(item) = crate::sys::pal::text(&mut |p, cap| unsafe { libc::n_environment(i, p, cap) }) else { break };
+        if let Some(kv) = parse(&item) {
+            vars.push(kv);
         }
     }
     vars

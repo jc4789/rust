@@ -5,7 +5,7 @@
 //! フォルダーで完全にする。権限の bit、記号のリンク、ハードリンクは無い：権限はいつも書ける形で、
 //! リンクは作れない。時刻は C: の更新時刻（秒とその中の ns）。
 
-use crate::ffi::{CStr, OsString, c_char};
+use crate::ffi::OsString;
 use crate::fmt;
 use crate::fs::TryLockError;
 use crate::hash::Hash;
@@ -14,7 +14,7 @@ use crate::os::nocturne::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedH
 use crate::path::{Path, PathBuf};
 use crate::sync::atomic::{AtomicU64, Ordering};
 pub use crate::sys::fs::common::{Dir, ExtraHomeDirs, ExtraMediaDirs, copy, exists, remove_dir_all};
-use crate::sys::pal::{c_path, cvt, error, failed_with, unsupported, with_complete_path};
+use crate::sys::pal::{cvt, error_code, failed_with, path_from_bytes, unsupported, with_complete_path};
 use crate::sys::time::SystemTime;
 
 pub struct File {
@@ -22,7 +22,7 @@ pub struct File {
     pos: AtomicU64,
     writable: bool,
     append: bool,
-    /// 開いた時の完全なパス（NUL で終わる）。ハンドルから作った `File` には無い。
+    /// 開いた時の完全なパス。ハンドルから作った `File` には無い。
     path: Option<Vec<u8>>,
 }
 
@@ -81,17 +81,20 @@ fn invalid(msg: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg)
 }
 
-fn info(path: *const c_char) -> io::Result<FileAttr> {
-    let mut e = libc::kabi_entry::default();
-    cvt(unsafe { libc::n_entry_info(path, &mut e) })?;
+fn info(path: &[u8]) -> io::Result<FileAttr> {
+    let mut e = libc::n_entry::default();
+    cvt(unsafe { libc::n_entry_info(path.as_ptr(), path.len(), &mut e) })?;
     Ok(FileAttr::from_entry(&e))
 }
 
+const FOLDER: u32 = libc::N_KIND_FOLDER.0;
+const DOCUMENT: u32 = libc::N_KIND_DOCUMENT.0;
+
 impl FileAttr {
-    fn from_entry(e: &libc::kabi_entry) -> FileAttr {
+    fn from_entry(e: &libc::n_entry) -> FileAttr {
         FileAttr {
             size: e.size,
-            kind: e.kind,
+            kind: e.kind.0,
             modified: e.modified,
             modified_ns: e.modified_ns,
             id: e.id,
@@ -159,11 +162,11 @@ impl FileTimes {
 
 impl FileType {
     pub fn is_dir(&self) -> bool {
-        self.kind == libc::KABI_KIND_FOLDER
+        self.kind == FOLDER
     }
 
     pub fn is_file(&self) -> bool {
-        self.kind == libc::KABI_KIND_DOCUMENT
+        self.kind == DOCUMENT
     }
 
     pub fn is_symlink(&self) -> bool {
@@ -258,10 +261,11 @@ impl OpenOptions {
     }
 }
 
-fn open_handle(full: *const c_char, access: u32) -> io::Result<OwnedHandle> {
-    let h = cvt(unsafe { libc::n_document_open(full, access as i32) } as libc::n_result)?;
+fn open_handle(full: &[u8], access: libc::n_document_access) -> io::Result<OwnedHandle> {
+    let mut h = libc::n_document { handle: -1 };
+    cvt(unsafe { libc::n_document_open(full.as_ptr(), full.len(), access, &mut h) })?;
     // SAFETY: n_document_open が開いたハンドルで、ほかに持ち主は無い。
-    Ok(unsafe { OwnedHandle::from_raw_handle(h as libc::n_handle) })
+    Ok(unsafe { OwnedHandle::from_raw_handle(h.handle) })
 }
 
 impl File {
@@ -269,14 +273,14 @@ impl File {
         opts.check()?;
         with_complete_path(path, &|full| {
             let handle = if opts.create_new {
-                open_handle(full, libc::KABI_DOCUMENT_CREATE)?
+                open_handle(full, libc::n_document_access::CREATE)?
             } else if opts.writes() {
-                let h = match open_handle(full, libc::KABI_DOCUMENT_EDIT) {
-                    Err(e) if opts.create && e.raw_os_error() == Some(libc::KABI_ERR_NOT_FOUND as i32) => {
-                        match open_handle(full, libc::KABI_DOCUMENT_CREATE) {
+                let h = match open_handle(full, libc::n_document_access::EDIT) {
+                    Err(e) if opts.create && e.raw_os_error() == Some(libc::N_ERR_NOT_FOUND as i32) => {
+                        match open_handle(full, libc::n_document_access::CREATE) {
                             // その間にほかが作った。
-                            Err(e) if e.raw_os_error() == Some(libc::KABI_ERR_EXISTS as i32) => {
-                                open_handle(full, libc::KABI_DOCUMENT_EDIT)?
+                            Err(e) if e.raw_os_error() == Some(libc::N_ERR_EXISTS as i32) => {
+                                open_handle(full, libc::n_document_access::EDIT)?
                             }
                             other => other?,
                         }
@@ -284,18 +288,19 @@ impl File {
                     other => other?,
                 };
                 if opts.truncate {
-                    cvt(unsafe { libc::n_document_set_size(h.as_raw_handle(), 0) })?;
+                    let document = libc::n_document { handle: h.as_raw_handle() };
+                    cvt(unsafe { libc::n_document_set_size(document, 0) })?;
                 }
                 h
             } else {
-                open_handle(full, libc::KABI_DOCUMENT_READ)?
+                open_handle(full, libc::n_document_access::READ)?
             };
             Ok(File {
                 handle,
                 pos: AtomicU64::new(0),
                 writable: opts.writes(),
                 append: opts.append,
-                path: Some(unsafe { CStr::from_ptr(full) }.to_bytes_with_nul().to_vec()),
+                path: Some(full.to_vec()),
             })
         })
     }
@@ -314,34 +319,44 @@ impl File {
         self.handle
     }
 
-    fn raw(&self) -> libc::n_handle {
+    fn raw(&self) -> i32 {
         self.handle.as_raw_handle()
+    }
+
+    fn document(&self) -> libc::n_document {
+        libc::n_document { handle: self.raw() }
+    }
+
+    fn document_size(&self) -> io::Result<u64> {
+        let mut size = 0u64;
+        cvt(unsafe { libc::n_document_size(self.document(), &mut size) })?;
+        Ok(size)
     }
 
     pub fn file_attr(&self) -> io::Result<FileAttr> {
         // ハンドルは名でなく文書そのものを指す：開いた後に移されても同じ文書の欄。
-        let mut e = libc::kabi_entry::default();
-        cvt(unsafe { libc::n_document_info(self.raw(), &mut e) })?;
+        let mut e = libc::n_entry::default();
+        cvt(unsafe { libc::n_document_info(self.document(), &mut e) })?;
         Ok(FileAttr::from_entry(&e))
     }
 
     pub fn fsync(&self) -> io::Result<()> {
         // 媒体に届くまで待つ。
-        cvt(unsafe { libc::n_document_commit(self.raw(), libc::KABI_COMMIT_WAIT as i32) }).map(|_| ())
+        cvt(unsafe { libc::n_document_commit(self.document(), libc::n_document_commit_kind::WAIT) }).map(|_| ())
     }
 
     pub fn datasync(&self) -> io::Result<()> {
         self.fsync()
     }
 
-    /// 文書の錠（`n_document_claim`）：共有の錠は幾つでも並び、排他の錠はほかの錠と並ばない。
-    fn claim(&self, how: u32) -> io::Result<()> {
-        cvt(unsafe { libc::n_document_claim(self.raw(), how as i32, true) }).map(|_| ())
+    /// 文書の全部の錠（`n_document_claim`）：共有の錠は幾つでも並び、排他の錠はほかの錠と並ばない。
+    fn claim(&self, how: libc::n_document_claim_kind) -> io::Result<()> {
+        cvt(unsafe { libc::n_document_claim(self.document(), 0, libc::N_DOCUMENT_WHOLE, how, 1) }).map(|_| ())
     }
 
-    fn try_claim(&self, how: u32) -> Result<(), TryLockError> {
-        let r = unsafe { libc::n_document_claim(self.raw(), how as i32, false) };
-        if failed_with(r, libc::KABI_ERR_NOT_READY) {
+    fn try_claim(&self, how: libc::n_document_claim_kind) -> Result<(), TryLockError> {
+        let r = unsafe { libc::n_document_claim(self.document(), 0, libc::N_DOCUMENT_WHOLE, how, 0) };
+        if failed_with(r, libc::N_ERR_NOT_READY) {
             Err(TryLockError::WouldBlock)
         } else {
             cvt(r).map(|_| ()).map_err(TryLockError::Error)
@@ -349,34 +364,32 @@ impl File {
     }
 
     pub fn lock(&self) -> io::Result<()> {
-        self.claim(libc::KABI_CLAIM_EXCLUSIVE)
+        self.claim(libc::n_document_claim_kind::EXCLUSIVE)
     }
 
     pub fn lock_shared(&self) -> io::Result<()> {
-        self.claim(libc::KABI_CLAIM_SHARED)
+        self.claim(libc::n_document_claim_kind::SHARED)
     }
 
     pub fn try_lock(&self) -> Result<(), TryLockError> {
-        self.try_claim(libc::KABI_CLAIM_EXCLUSIVE)
+        self.try_claim(libc::n_document_claim_kind::EXCLUSIVE)
     }
 
     pub fn try_lock_shared(&self) -> Result<(), TryLockError> {
-        self.try_claim(libc::KABI_CLAIM_SHARED)
+        self.try_claim(libc::n_document_claim_kind::SHARED)
     }
 
     pub fn unlock(&self) -> io::Result<()> {
-        cvt(unsafe { libc::n_document_release(self.raw()) }).map(|_| ())
+        cvt(unsafe { libc::n_document_release(self.document(), 0, libc::N_DOCUMENT_WHOLE) }).map(|_| ())
     }
 
     pub fn truncate(&self, size: u64) -> io::Result<()> {
-        cvt(unsafe { libc::n_document_set_size(self.raw(), size) }).map(|_| ())
+        cvt(unsafe { libc::n_document_set_size(self.document(), size) }).map(|_| ())
     }
 
     pub fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
         let pos = self.pos.load(Ordering::Relaxed);
-        let n = cvt(unsafe {
-            libc::n_document_read_at(self.raw(), pos, buf.as_mut_ptr().cast(), buf.len())
-        })?;
+        let n = cvt(unsafe { libc::n_document_read_at(self.document(), pos, buf.as_mut_ptr(), buf.len()) })?;
         self.pos.store(pos + n, Ordering::Relaxed);
         Ok(n as usize)
     }
@@ -396,30 +409,26 @@ impl File {
 
     pub fn write(&self, buf: &[u8]) -> io::Result<usize> {
         if !self.writable {
-            return Err(error(-(libc::KABI_ERR_DENIED as libc::n_result)));
+            return Err(error_code(libc::N_ERR_DENIED));
         }
         if buf.is_empty() {
             return Ok(0);
         }
         if !self.append {
             let pos = self.pos.load(Ordering::Relaxed);
-            let n = cvt(unsafe {
-                libc::n_document_write_at(self.raw(), pos, buf.as_ptr().cast(), buf.len())
-            })?;
+            let n = cvt(unsafe { libc::n_document_write_at(self.document(), pos, buf.as_ptr(), buf.len()) })?;
             self.pos.store(pos + n, Ordering::Relaxed);
             return Ok(n as usize);
         }
         // 排他が、同じ文書へ足すほかの書き手と同じ末尾に書くのを防ぐ。
-        cvt(unsafe { libc::n_document_claim(self.raw(), libc::KABI_CLAIM_EXCLUSIVE as i32, true) })?;
+        self.claim(libc::n_document_claim_kind::EXCLUSIVE)?;
         let result = (|| {
-            let end = cvt(unsafe { libc::n_document_size(self.raw()) })?;
-            let n = cvt(unsafe {
-                libc::n_document_write_at(self.raw(), end, buf.as_ptr().cast(), buf.len())
-            })?;
+            let end = self.document_size()?;
+            let n = cvt(unsafe { libc::n_document_write_at(self.document(), end, buf.as_ptr(), buf.len()) })?;
             self.pos.store(end + n, Ordering::Relaxed);
             Ok(n as usize)
         })();
-        cvt(unsafe { libc::n_document_release(self.raw()) })?;
+        self.unlock()?;
         result
     }
 
@@ -440,7 +449,7 @@ impl File {
         let target = match pos {
             SeekFrom::Start(n) => Some(n),
             SeekFrom::Current(d) => self.pos.load(Ordering::Relaxed).checked_add_signed(d),
-            SeekFrom::End(d) => cvt(unsafe { libc::n_document_size(self.raw()) })?.checked_add_signed(d),
+            SeekFrom::End(d) => self.document_size()?.checked_add_signed(d),
         };
         let target =
             target.ok_or_else(|| invalid("invalid seek to a negative or overflowing position"))?;
@@ -449,7 +458,7 @@ impl File {
     }
 
     pub fn size(&self) -> Option<io::Result<u64>> {
-        Some(cvt(unsafe { libc::n_document_size(self.raw()) }))
+        Some(self.document_size())
     }
 
     pub fn tell(&self) -> io::Result<u64> {
@@ -464,9 +473,9 @@ impl File {
                 "a File made from a handle has no path to open again",
             ));
         };
-        let access = if self.writable { libc::KABI_DOCUMENT_EDIT } else { libc::KABI_DOCUMENT_READ };
+        let access = if self.writable { libc::n_document_access::EDIT } else { libc::n_document_access::READ };
         Ok(File {
-            handle: open_handle(path.as_ptr().cast(), access)?,
+            handle: open_handle(path, access)?,
             pos: AtomicU64::new(self.pos.load(Ordering::Relaxed)),
             writable: self.writable,
             append: self.append,
@@ -484,7 +493,7 @@ impl File {
         let ns = modified.wall_ns().ok_or_else(|| {
             io::const_error!(io::ErrorKind::InvalidInput, "the time is past what C: keeps")
         })?;
-        cvt(unsafe { libc::n_document_set_modified(self.raw(), ns) }).map(|_| ())
+        cvt(unsafe { libc::n_document_set_modified(self.document(), ns) }).map(|_| ())
     }
 }
 
@@ -493,7 +502,7 @@ impl fmt::Debug for File {
         let mut d = f.debug_struct("File");
         d.field("handle", &self.raw());
         if let Some(path) = &self.path {
-            d.field("path", &String::from_utf8_lossy(&path[..path.len() - 1]));
+            d.field("path", &String::from_utf8_lossy(path));
         }
         d.finish()
     }
@@ -505,51 +514,67 @@ impl DirBuilder {
     }
 
     pub fn mkdir(&self, p: &Path) -> io::Result<()> {
-        with_complete_path(p, &|full| cvt(unsafe { libc::n_folder_create(full) }).map(|_| ()))
+        with_complete_path(p, &|full| cvt(unsafe { libc::n_folder_create(full.as_ptr(), full.len()) }).map(|_| ()))
     }
 }
 
 pub fn readdir(p: &Path) -> io::Result<ReadDir> {
     with_complete_path(p, &|full| {
-        let mut list: *mut libc::kabi_entry = crate::ptr::null_mut();
-        let count = cvt(unsafe { libc::n_folder_entries(full, &mut list) })? as usize;
-        let mut entries = Vec::with_capacity(count);
-        for i in 0..count {
-            // SAFETY: n_folder_entries が count 個の項目を置いた配列。
-            let e = unsafe { &*list.add(i) };
-            let name = unsafe { CStr::from_ptr(e.name.as_ptr()) }.to_bytes();
-            entries.push(DirEntry {
-                root: p.to_path_buf(),
-                // SAFETY: 名前はただのバイト。
-                name: unsafe { OsString::from_encoded_bytes_unchecked(name.to_vec()) },
-                attr: FileAttr::from_entry(e),
-            });
+        // 一度に読む項の数。フォルダーの大きさに上限は無いので、start を進めて終わりまで読む。
+        const BATCH: usize = 64;
+        let mut batch = vec![libc::n_entry::default(); BATCH];
+        let mut entries = Vec::new();
+        let mut start = 0u64;
+        loop {
+            let left = cvt(unsafe {
+                libc::n_folder_list(
+                    full.as_ptr(),
+                    full.len(),
+                    batch.as_mut_ptr(),
+                    batch.len(),
+                    size_of::<libc::n_entry>(),
+                    start,
+                )
+            })? as usize;
+            let got = left.min(batch.len());
+            for e in &batch[..got] {
+                let length = e.name.iter().position(|&b| b == 0).unwrap_or(e.name.len());
+                entries.push(DirEntry {
+                    root: p.to_path_buf(),
+                    // SAFETY: 名前はただのバイト。
+                    name: unsafe { OsString::from_encoded_bytes_unchecked(e.name[..length].to_vec()) },
+                    attr: FileAttr::from_entry(e),
+                });
+            }
+            if left <= batch.len() {
+                break;
+            }
+            start += got as u64;
         }
-        unsafe { libc::free(list.cast()) };
         Ok(ReadDir { root: p.to_path_buf(), entries: entries.into_iter() })
     })
 }
 
 pub fn unlink(p: &Path) -> io::Result<()> {
     with_complete_path(p, &|full| {
-        if info(full)?.kind == libc::KABI_KIND_FOLDER {
-            return Err(error(-(libc::KABI_ERR_IS_FOLDER as libc::n_result)));
+        if info(full)?.kind == FOLDER {
+            return Err(error_code(libc::N_ERR_IS_FOLDER));
         }
-        cvt(unsafe { libc::n_entry_remove(full) }).map(|_| ())
+        cvt(unsafe { libc::n_entry_remove(full.as_ptr(), full.len()) }).map(|_| ())
     })
 }
 
 /// 既にある文書は一つの確定で置き換わる（`n_entry_replace`）。
 pub fn rename(old: &Path, new: &Path) -> io::Result<()> {
     with_complete_path(old, &|old| {
-        with_complete_path(new, &|new| cvt(unsafe { libc::n_entry_replace(old, new) }).map(|_| ()))
+        with_complete_path(new, &|new| cvt(unsafe { libc::n_entry_replace(old.as_ptr(), old.len(), new.as_ptr(), new.len()) }).map(|_| ()))
     })
 }
 
 /// 既にある名前を決して上書きしない（`n_entry_move`）。
 pub fn rename_noreplace(old: &Path, new: &Path) -> io::Result<()> {
     with_complete_path(old, &|old| {
-        with_complete_path(new, &|new| cvt(unsafe { libc::n_entry_move(old, new) }).map(|_| ()))
+        with_complete_path(new, &|new| cvt(unsafe { libc::n_entry_move(old.as_ptr(), old.len(), new.as_ptr(), new.len()) }).map(|_| ()))
     })
 }
 
@@ -568,7 +593,7 @@ pub fn set_times(p: &Path, times: FileTimes) -> io::Result<()> {
     let ns = modified.wall_ns().ok_or_else(|| {
         io::const_error!(io::ErrorKind::InvalidInput, "the time is past what C: keeps")
     })?;
-    with_complete_path(p, &|full| cvt(unsafe { libc::n_entry_set_modified(full, ns) }).map(|_| ()))
+    with_complete_path(p, &|full| cvt(unsafe { libc::n_entry_set_modified(full.as_ptr(), full.len(), ns) }).map(|_| ()))
 }
 
 /// リンクは無い。
@@ -578,10 +603,10 @@ pub fn set_times_nofollow(p: &Path, times: FileTimes) -> io::Result<()> {
 
 pub fn rmdir(p: &Path) -> io::Result<()> {
     with_complete_path(p, &|full| {
-        if info(full)?.kind != libc::KABI_KIND_FOLDER {
-            return Err(error(-(libc::KABI_ERR_NOT_FOLDER as libc::n_result)));
+        if info(full)?.kind != FOLDER {
+            return Err(error_code(libc::N_ERR_NOT_FOLDER));
         }
-        cvt(unsafe { libc::n_entry_remove(full) }).map(|_| ())
+        cvt(unsafe { libc::n_entry_remove(full.as_ptr(), full.len()) }).map(|_| ())
     })
 }
 
@@ -610,6 +635,6 @@ pub fn lstat(p: &Path) -> io::Result<FileAttr> {
 pub fn canonicalize(p: &Path) -> io::Result<PathBuf> {
     with_complete_path(p, &|full| {
         info(full)?;
-        Ok(unsafe { c_path(full) })
+        Ok(path_from_bytes(full.to_vec()))
     })
 }

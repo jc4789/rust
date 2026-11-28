@@ -7,7 +7,7 @@
 use crate::ffi::OsStr;
 use crate::io;
 use crate::path::{Path, PathBuf, Prefix};
-use crate::sys::pal::{c_path, with_complete_path};
+use crate::sys::pal::{path_from_bytes, with_complete_path};
 
 path_separator_bytes!(b'\\', b'/');
 
@@ -30,8 +30,7 @@ pub const HAS_PREFIXES: bool = true;
 
 /// `C:\...` inside the current folder, with `.` and `..` resolved.
 pub(crate) fn absolute(path: &Path) -> io::Result<PathBuf> {
-    // SAFETY: `with_complete_path` gives a NUL-terminated path.
-    with_complete_path(path, &|full| Ok(unsafe { c_path(full) }))
+    with_complete_path(path, &|full| Ok(path_from_bytes(full.to_vec())))
 }
 
 pub(crate) fn is_absolute(path: &Path) -> bool {
