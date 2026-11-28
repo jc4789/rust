@@ -2142,9 +2142,11 @@ impl<'a> Linker for NosLinker<'a> {
         if self.sess.target.nos_space == NosSpace::Kernel || symbols.is_empty() {
             return;
         }
+        // 名前は self の外の写しから借りる（下の link_arg が self を書き換える間も使う）。
+        let crate_name = self.crate_name;
         let (provider, major, minor) = match crate_type {
             CrateType::ProcMacro => rustc_session::NOS_PROC_MACRO_CONTRACT,
-            _ => (self.crate_name.as_str(), 0, 0),
+            _ => (crate_name.as_str(), 0, 0),
         };
         let path = tmpdir.join("exports.list");
         let res = try {
