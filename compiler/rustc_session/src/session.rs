@@ -1541,6 +1541,12 @@ pub fn generate_proc_macro_decls_symbol(stable_crate_id: StableCrateId) -> Strin
     format!("__rustc_proc_macro_decls_{:08x}__", stable_crate_id.as_u64())
 }
 
+/// .NOS の target の proc-macro のイメージが提供し、rustc が読み込む時に名指す契約（プロバイダーの名、major、
+/// minor。Nocturne の docs/records/nos-20261127/sekkei.md の 2.10）。エクスポートは
+/// `generate_proc_macro_decls_symbol` の名前だけ。中身の型（proc_macro の bridge）は rustc の版ごとに変わり、
+/// 版はメタデータで照らすので、契約は版を持たない。
+pub const NOS_PROC_MACRO_CONTRACT: (&str, u32, u32) = ("rust.proc_macro", 1, 0);
+
 /// Validate command line arguments with a `Session`.
 ///
 /// If it is useful to have a Session available already for validating a commandline argument, you

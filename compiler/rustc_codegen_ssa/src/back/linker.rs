@@ -1986,20 +1986,20 @@ impl<'a> NosLinker<'a> {
         self.sess.dcx().fatal("nos-link はアーカイブのメンバーを全部入れる形（whole-archive）を持たない")
     }
 
-    /// cdylib と proc-macro のイメージが、crate の名のプロバイダー（版 0.0）を提供すると宣言するオブジェクト
+    /// library のイメージが、プロバイダー name の版 major.minor を提供すると宣言するオブジェクト
     /// （nos.provides のレコード。common/nos.h の struct nos_provider_record と名前）。
-    fn provider_object(&self, tmpdir: &Path) -> PathBuf {
+    fn provider_object(&self, tmpdir: &Path, name: &str, major: u32, minor: u32) -> PathBuf {
         let Some(mut file) = super::metadata::create_object_file(self.sess) else {
             bug!(".NOS の target のアーキテクチャを object が知らない");
         };
         let section =
             file.add_section(Vec::new(), b"nos.provides".to_vec(), object::SectionKind::Linker);
-        let name = self.crate_name.as_str().as_bytes();
+        let name = name.as_bytes();
         let bytes = (12 + name.len() + 1).next_multiple_of(8);
         let mut record = Vec::with_capacity(bytes);
         record.extend_from_slice(&(bytes as u32).to_le_bytes());
-        record.extend_from_slice(&0u32.to_le_bytes());
-        record.extend_from_slice(&0u32.to_le_bytes());
+        record.extend_from_slice(&major.to_le_bytes());
+        record.extend_from_slice(&minor.to_le_bytes());
         record.extend_from_slice(name);
         record.resize(bytes, 0);
         file.append_section_data(section, &record, 8);
@@ -2127,7 +2127,8 @@ impl<'a> Linker for NosLinker<'a> {
 
     // エクスポートは名前の一覧（nos-link の --exports、一行に「プロバイダー シンボル」）。プロセスの library と、
     // -Z export-executable-symbols の program（読み込むプラグインに名前を提供する）が持つ。ドライバーはカーネルの
-    // 名前をインポートするだけ（docs/nos.md の 5.4）。
+    // 名前をインポートするだけ（docs/nos.md の 5.4）。プロバイダーは crate の名（版 0.0）で、proc-macro だけは
+    // rustc が読み込む時に名指す契約 NOS_PROC_MACRO_CONTRACT。
     fn export_symbols(&mut self, tmpdir: &Path, crate_type: CrateType, symbols: &[SymbolExport]) {
         match crate_type {
             CrateType::Cdylib | CrateType::ProcMacro | CrateType::Dylib | CrateType::Sdylib => {}
@@ -2141,7 +2142,10 @@ impl<'a> Linker for NosLinker<'a> {
         if self.sess.target.nos_space == NosSpace::Kernel || symbols.is_empty() {
             return;
         }
-        let provider = self.crate_name;
+        let (provider, major, minor) = match crate_type {
+            CrateType::ProcMacro => rustc_session::NOS_PROC_MACRO_CONTRACT,
+            _ => (self.crate_name.as_str(), 0, 0),
+        };
         let path = tmpdir.join("exports.list");
         let res = try {
             let mut f = File::create_buffered(&path)?;
@@ -2155,7 +2159,7 @@ impl<'a> Linker for NosLinker<'a> {
         let mut arg = OsString::from("--exports=");
         arg.push(&path);
         self.link_arg(arg);
-        let provides = self.provider_object(tmpdir);
+        let provides = self.provider_object(tmpdir, provider, major, minor);
         self.add_object(&provides);
     }
 
