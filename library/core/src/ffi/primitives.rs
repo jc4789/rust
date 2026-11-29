@@ -39,6 +39,11 @@ type_alias! { "c_double.md", c_double= c_double_definition::c_double; #[doc(cfg(
 
 mod c_char_definition {
     crate::cfg_select! {
+        // Nocturne：`char` は符号を持たない。文字列は UTF-8 で、1 byte の値は 0〜255 だからである（Nocturne の
+        // docs/nocturne-native-abi.md の §0「型の幅」）。カーネルとドライバーのターゲットも `os` は nocturne。
+        target_os = "nocturne" => {
+            pub(super) type c_char = u8;
+        }
         // These are the targets on which c_char is unsigned. Usually the
         // signedness is the same for all target_os values on a given architecture
         // but there are some exceptions (see isSignedCharDefault() in clang).

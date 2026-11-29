@@ -1,6 +1,6 @@
 use rustc_abi::{ArmCall, CanonAbi, ExternAbi, InterruptKind, X86Call};
 
-use crate::spec::{Arch, Target};
+use crate::spec::{Arch, Os, Target};
 
 /// Mapping for ExternAbi to CanonAbi according to a Target
 ///
@@ -73,6 +73,8 @@ impl AbiMap {
             OsKind::Windows
         } else if target.is_like_vexos {
             OsKind::VEXos
+        } else if target.os == Os::Nocturne {
+            OsKind::Nocturne
         } else {
             OsKind::Other
         };
@@ -90,6 +92,29 @@ impl AbiMap {
             match os {
                 OsKind::Apple => {}
                 _ => return AbiMapping::Invalid,
+            }
+        }
+
+        if os == OsKind::Nocturne {
+            // Nocturne の §0（Nocturne の docs/nocturne-native-abi.md）：プログラムの中の関数どうしも、プログラムと
+            // ライブラリーの間も、カーネルとドライバーの間も、同じ一つの呼び方で呼び、ほかの系の呼び方を選ぶ ABI は
+            // 受け付けない。例外は UEFI のファームウェアを呼ぶ関数（`efiapi`）だけ。
+            match extern_abi {
+                ExternAbi::SysV64 { .. }
+                | ExternAbi::Win64 { .. }
+                | ExternAbi::Vectorcall { .. }
+                | ExternAbi::Cdecl { .. }
+                | ExternAbi::Stdcall { .. }
+                | ExternAbi::Fastcall { .. }
+                | ExternAbi::Thiscall { .. } => return AbiMapping::Invalid,
+                // 保つレジスターを §0 の 6 個から変える呼び方。どちらも Rust の呼び方の最適化の指定なので、Rust の
+                // 呼び方にする。巻き戻しの表の記録は 6 個のレジスターの保存の場所しか書けない。
+                ExternAbi::RustCold | ExternAbi::RustPreserveNone => {
+                    return AbiMapping::Direct(CanonAbi::Rust);
+                }
+                // 末尾呼び出しを保証する呼び方は、スタックの引数を呼ばれた側が片付ける。§0 では呼ぶ側が片付ける。
+                ExternAbi::RustTail => return AbiMapping::Invalid,
+                _ => {}
             }
         }
 
@@ -237,6 +262,7 @@ enum OsKind {
     Apple,
     Windows,
     VEXos,
+    Nocturne,
     Other,
 }
 

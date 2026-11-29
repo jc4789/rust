@@ -8,7 +8,7 @@ use rustc_abi::{
 use rustc_macros::StableHash;
 
 pub use crate::spec::AbiMap;
-use crate::spec::{Arch, HasTargetSpec, HasX86AbiOpt, RustcAbi};
+use crate::spec::{Arch, HasTargetSpec, HasX86AbiOpt, Os, RustcAbi};
 
 mod aarch64;
 mod amdgpu;
@@ -22,6 +22,7 @@ mod m68k;
 mod mips;
 mod mips64;
 mod msp430;
+mod nocturne;
 mod nvptx64;
 mod powerpc;
 mod powerpc64;
@@ -701,11 +702,14 @@ impl<'a, Ty> FnAbi<'a, Ty> {
             }
             Arch::X86_64 => match abi {
                 ExternAbi::SysV64 { .. } => x86_64::compute_abi_info(cx, self),
-                ExternAbi::Win64 { .. } | ExternAbi::Vectorcall { .. } => {
+                // UEFI の呼び方は Win64 の呼び方（`AbiMap` の `EfiApi` も `X86Call::Win64`）。
+                ExternAbi::Win64 { .. } | ExternAbi::Vectorcall { .. } | ExternAbi::EfiApi => {
                     x86_win64::compute_abi_info(cx, self)
                 }
                 _ => {
-                    if cx.target_spec().is_like_windows {
+                    if spec.os == Os::Nocturne {
+                        nocturne::compute_abi_info(cx, self)
+                    } else if cx.target_spec().is_like_windows {
                         x86_win64::compute_abi_info(cx, self)
                     } else {
                         x86_64::compute_abi_info(cx, self)

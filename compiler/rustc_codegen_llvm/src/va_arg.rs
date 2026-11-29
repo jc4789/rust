@@ -9,7 +9,7 @@ use rustc_codegen_ssa::traits::{
 use rustc_middle::ty::Ty;
 use rustc_middle::ty::layout::{HasTyCtxt, LayoutOf, TyAndLayout};
 use rustc_span::bug;
-use rustc_target::spec::{Arch, Env, LlvmAbi, RustcAbi, Target};
+use rustc_target::spec::{Arch, Env, LlvmAbi, Os, RustcAbi, Target};
 
 use crate::builder::Builder;
 use crate::llvm::Value;
@@ -1221,6 +1221,17 @@ pub(super) fn emit_va_arg<'ll, 'tcx>(
             PassMode::Direct,
             SlotSize::Bytes4,
             AllowHigherAlign::Yes,
+            ForceRightAdjust::No,
+        ),
+        // Nocturne：`va_list` は次の欄を指すポインター一つで、可変の部分の値は、それぞれ大きさを 8 byte に切り上げた
+        // 欄にそのまま置かれる（Nocturne の docs/nocturne-native-abi.md の §0「可変長の引数」）。
+        Arch::X86_64 if target.os == Os::Nocturne => emit_ptr_va_arg(
+            bx,
+            addr,
+            layout,
+            PassMode::Direct,
+            SlotSize::Bytes8,
+            AllowHigherAlign::No,
             ForceRightAdjust::No,
         ),
         // Windows x86_64

@@ -50,6 +50,9 @@ pub(crate) fn opts() -> TargetOptions {
         // panic はイメージをまたがない。
         panic_strategy: PanicStrategy::Unwind,
         default_uwtable: true,
+        // red zone は無い（Nocturne の docs/nocturne-native-abi.md の §0「スタックとフラグ」）：プログラムのスレッドには
+        // OS が例外を届けるので、カーネルと同じ決まりにする。
+        disable_redzone: true,
         ..Default::default()
     }
 }

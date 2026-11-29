@@ -104,6 +104,17 @@ impl Target {
             matches!(self.linker_flavor, LinkerFlavor::Nos(..)),
             "`linker_flavor` は、`binary_format` が `nos` の時に限り `nos` か `nos-cc`（.NOS のオブジェクトを結ぶのは nos-link だけ）"
         );
+        // Nocturne の関数の呼び方（Nocturne の docs/nocturne-native-abi.md の §0）は、rustc が `os` で、LLVM が triple の
+        // OS で選ぶ。二つが食い違うと、rustc が決めた引数の形と LLVM のレジスターの割り当てが合わない。
+        check_eq!(
+            self.os == Os::Nocturne,
+            self.llvm_target.split('-').nth(2) == Some("nocturne"),
+            "`os` は、`llvm-target` の OS が `nocturne` の時に限り `nocturne`"
+        );
+        if self.os == Os::Nocturne {
+            // §0 の「スタックとフラグ」：`rsp` より下のメモリはその関数の物ではない。
+            check!(self.disable_redzone, "Nocturne のターゲットは `disable-redzone` が真（red zone は無い）");
+        }
 
         for args in [
             &self.pre_link_args,

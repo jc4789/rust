@@ -99,7 +99,7 @@ crate::cfg_select! {
             reg_save_area: *const c_void,
         }
     }
-    all(target_arch = "x86_64", not(target_os = "uefi"), not(windows)) => {
+    all(target_arch = "x86_64", not(target_os = "uefi"), not(target_os = "nocturne"), not(windows)) => {
         /// x86_64 System V ABI implementation of a `va_list`.
         ///
         /// See the [System V AMD64 ABI] for more details.
@@ -163,6 +163,8 @@ crate::cfg_select! {
     // - windows
     // - powerpc64 & powerpc64le
     // - uefi
+    // - nocturne（Nocturne の docs/nocturne-native-abi.md の §0「可変長の引数」：可変の部分はいつもスタックにあり、
+    //   `va_list` は次の欄を指すポインター一つ）
     // - any other target for which we don't specify the `VaListInner` above
     //
     // In this implementation the `va_list` type is just an alias for an opaque pointer.
