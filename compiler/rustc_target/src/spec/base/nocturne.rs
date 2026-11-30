@@ -4,8 +4,8 @@
 //! Nocturne の driver を結合の道具として起こし、driver が SDK の crt1.o（プログラムだけ）、中核のライブラリー
 //! `core.NLIB`、`libc.a`、compiler-rt の builtins を足して nos-link を呼ぶ。std は静的に結び、OS の機能は libc の結びの
 //! 先、`core.NLIB` のエクスポートをインポートで呼ぶ。巻き戻しのコードも `core.NLIB` の中にあり（Nocturne の
-//! docs/nocturne-native-abi.md の §0）、`unwind` の crate がその関数を宣言する。実行ファイルは program、cdylib と proc-macro は library（`-shared`）で、エクスポートは
-//! rustc が書く nos-link の一覧（プロバイダーは crate の名）。Rust の ABI はコンパイラーの版の間で変わるので、
+//! docs/nocturne-native-abi.md の §0）、`unwind` の crate がその関数を宣言する。実行ファイルは program、cdylib と
+//! proc-macro は library（`-shared`）で、エクスポートは rustc が書く nos-link の一覧（プロバイダーは crate の名）。Rust の ABI はコンパイラーの版の間で変わるので、
 //! イメージをまたぐ結び付けは C の呼び出し規約の契約だけにし、Rust の dylib は作らない。
 
 use crate::spec::{
@@ -50,6 +50,8 @@ pub(crate) fn opts() -> TargetOptions {
         // 「巻き戻しの表と例外」）。panic はイメージをまたいで伝わるが、捕まえるのは投げた std だけである（ほかの std の
         // 例外は外の例外として扱う）。
         panic_strategy: PanicStrategy::Unwind,
+        // 巻き戻しの記録は、呼び出しを持つ関数ごとに要る（§0「記録を作る側の規則」）。パニックは通らない関数
+        // （`nounwind`）の中の呼び出しもバックトレースがたどるので、`uwtable` をいつも付けて、LLVM に記録を作らせる。
         default_uwtable: true,
         // red zone は無い（Nocturne の docs/nocturne-native-abi.md の §0「スタックとフラグ」）：プログラムのスレッドには
         // OS が例外を届けるので、カーネルと同じ決まりにする。

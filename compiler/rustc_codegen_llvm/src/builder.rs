@@ -40,6 +40,15 @@ use crate::llvm::{
 };
 use crate::type_of::LayoutLlvmExt;
 
+/// 着地の型 `{ 例外のポインター, 選んだ項の番号 }`。Nocturne では、番号は着地の時の `rdx`（§0「例外の受け渡し」。値は
+/// 64 bit の `nos_unwind_action` の `type` の n）なので、64 bit の整数にする。ほかのターゲットは、personality の関数が
+/// 返す 32 bit の整数。
+pub(crate) fn landing_pad_type<'ll>(cx: &CodegenCx<'ll, '_>) -> &'ll Type {
+    let selector =
+        if cx.sess().target.os == Os::Nocturne { cx.type_isize() } else { cx.type_i32() };
+    cx.type_struct(&[cx.type_ptr(), selector])
+}
+
 #[must_use]
 pub(crate) struct GenericBuilder<'a, 'll, CX: Borrow<SCx<'ll>>> {
     /// Owning pointer that corresponds to an `LLVMBuilderRef`. Disposed on drop.
@@ -1289,7 +1298,7 @@ impl<'a, 'll, 'tcx> BuilderMethods<'a, 'tcx> for Builder<'a, 'll, 'tcx> {
     }
 
     fn cleanup_landing_pad(&mut self, pers_fn: &'ll Value) -> (&'ll Value, &'ll Value) {
-        let ty = self.type_struct(&[self.type_ptr(), self.type_i32()]);
+        let ty = landing_pad_type(self.cx);
         let landing_pad = self.landing_pad(ty, pers_fn, 0);
         unsafe {
             llvm::LLVMSetCleanup(landing_pad, llvm::TRUE);
@@ -1298,7 +1307,7 @@ impl<'a, 'll, 'tcx> BuilderMethods<'a, 'tcx> for Builder<'a, 'll, 'tcx> {
     }
 
     fn filter_landing_pad(&mut self, pers_fn: &'ll Value) {
-        let ty = self.type_struct(&[self.type_ptr(), self.type_i32()]);
+        let ty = landing_pad_type(self.cx);
         let landing_pad = self.landing_pad(ty, pers_fn, 1);
         if self.cx.sess().target.os == Os::Nocturne {
             // Nocturne の言語の表は、投げてよい型の並び（例外の指定、filter）を持たない（Nocturne の

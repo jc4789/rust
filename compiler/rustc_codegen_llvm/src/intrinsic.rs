@@ -1669,7 +1669,7 @@ fn codegen_gnu_try<'ll, 'tcx>(
         // the landing pad clauses the exception's type had been matched to.
         // rust_try ignores the selector.
         bx.switch_to_block(catch);
-        let lpad_ty = bx.type_struct(&[bx.type_ptr(), bx.type_i32()]);
+        let lpad_ty = crate::builder::landing_pad_type(bx.cx);
         let vals = bx.landing_pad(lpad_ty, bx.eh_personality(), 1);
         let tydesc = bx.const_null(bx.type_ptr());
         bx.add_clause(vals, tydesc);

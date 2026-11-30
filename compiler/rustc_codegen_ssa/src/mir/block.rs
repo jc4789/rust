@@ -18,6 +18,7 @@ use rustc_middle::ty::{self, Instance, Ty, TypeVisitableExt};
 use rustc_session::config::OptLevel;
 use rustc_span::{Span, Spanned, bug, span_bug};
 use rustc_target::callconv::{ArgAbi, ArgAttributes, CastTarget, FnAbi, IndirectMode, PassMode};
+use rustc_target::spec::Os;
 use tracing::{debug, info};
 
 use super::operand::OperandRef;
@@ -2184,9 +2185,15 @@ impl<'a, 'tcx, Bx: BuilderMethods<'a, 'tcx>> FunctionCx<'a, 'tcx, Bx> {
         if let Some(slot) = self.personality_slot {
             slot
         } else {
+            // Nocturne の着地の `rdx`（選んだ項の番号）は 64 bit（`rustc_codegen_llvm::builder::landing_pad_type`）。
+            let selector = if cx.tcx().sess.target.os == Os::Nocturne {
+                cx.tcx().types.isize
+            } else {
+                cx.tcx().types.i32
+            };
             let layout = cx.layout_of(Ty::new_tup(
                 cx.tcx(),
-                &[Ty::new_mut_ptr(cx.tcx(), cx.tcx().types.u8), cx.tcx().types.i32],
+                &[Ty::new_mut_ptr(cx.tcx(), cx.tcx().types.u8), selector],
             ));
             let slot = PlaceRef::alloca(bx, layout);
             self.personality_slot = Some(slot);
