@@ -26,7 +26,7 @@ use rustc_sanitizers::{cfi, kcfi};
 use rustc_session::config::OptLevel;
 use rustc_span::{Span, bug};
 use rustc_target::callconv::{FnAbi, PassMode};
-use rustc_target::spec::{Arch, HasTargetSpec, SanitizerSet, Target};
+use rustc_target::spec::{Arch, HasTargetSpec, Os, SanitizerSet, Target};
 use smallvec::SmallVec;
 use tracing::{debug, instrument};
 
@@ -1300,7 +1300,14 @@ impl<'a, 'll, 'tcx> BuilderMethods<'a, 'tcx> for Builder<'a, 'll, 'tcx> {
     fn filter_landing_pad(&mut self, pers_fn: &'ll Value) {
         let ty = self.type_struct(&[self.type_ptr(), self.type_i32()]);
         let landing_pad = self.landing_pad(ty, pers_fn, 1);
-        self.add_clause(landing_pad, self.const_array(self.type_ptr(), &[]));
+        if self.cx.sess().target.os == Os::Nocturne {
+            // Nocturne の言語の表は、投げてよい型の並び（例外の指定、filter）を持たない（Nocturne の
+            // docs/nocturne-native-abi.md の §0「巻き戻しの表と例外」）。この着地は、どの例外を受けてもプロセスを終える
+            // 関数を呼ぶので、どの型も捕まえる項にする。
+            self.add_clause(landing_pad, self.const_null(self.type_ptr()));
+        } else {
+            self.add_clause(landing_pad, self.const_array(self.type_ptr(), &[]));
+        }
     }
 
     fn resume(&mut self, exn0: &'ll Value, exn1: &'ll Value) {

@@ -3,8 +3,8 @@
 //! オブジェクト、アーカイブ、イメージは .NOS（Nocturne の docs/nos.md）。rustc は C のプログラムと同じく clang の
 //! Nocturne の driver を結合の道具として起こし、driver が SDK の crt1.o（プログラムだけ）、中核のライブラリー
 //! `core.NLIB`、`libc.a`、compiler-rt の builtins を足して nos-link を呼ぶ。std は静的に結び、OS の機能は libc の結びの
-//! 先、`core.NLIB` のエクスポートをインポートで呼ぶ。アンワインダーは C++ のランタイム `cxx.NLIB` の中にあり、
-//! `unwind` の crate がそれを結ぶ。実行ファイルは program、cdylib と proc-macro は library（`-shared`）で、エクスポートは
+//! 先、`core.NLIB` のエクスポートをインポートで呼ぶ。巻き戻しのコードも `core.NLIB` の中にあり（Nocturne の
+//! docs/nocturne-native-abi.md の §0）、`unwind` の crate がその関数を宣言する。実行ファイルは program、cdylib と proc-macro は library（`-shared`）で、エクスポートは
 //! rustc が書く nos-link の一覧（プロバイダーは crate の名）。Rust の ABI はコンパイラーの版の間で変わるので、
 //! イメージをまたぐ結び付けは C の呼び出し規約の契約だけにし、Rust の dylib は作らない。
 
@@ -46,8 +46,9 @@ pub(crate) fn opts() -> TargetOptions {
         tls_model: TlsModel::GeneralDynamic,
         position_independent_executables: true,
         static_position_independent_executables: true,
-        // 巻き戻しは cxx.NLIB の libunwind が、イメージのアンワインドの索引（nos-link が FDE から作る）で表を引く。
-        // panic はイメージをまたがない。
+        // 巻き戻しは中核のライブラリーの巻き戻しのコードが、イメージの巻き戻しの表と言語の表を読んで行う（§0
+        // 「巻き戻しの表と例外」）。panic はイメージをまたいで伝わるが、捕まえるのは投げた std だけである（ほかの std の
+        // 例外は外の例外として扱う）。
         panic_strategy: PanicStrategy::Unwind,
         default_uwtable: true,
         // red zone は無い（Nocturne の docs/nocturne-native-abi.md の §0「スタックとフラグ」）：プログラムのスレッドには

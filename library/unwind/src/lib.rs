@@ -30,11 +30,15 @@ cfg_select! {
         all(target_vendor = "fortanix", target_env = "sgx"),
         all(target_os = "wasi", panic = "unwind"),
         target_os = "xous",
-        target_os = "nocturne",
     ) => {
         mod libunwind;
         pub use libunwind::*;
         mod types;
+    }
+    target_os = "nocturne" => {
+        // 巻き戻しのコードは中核のライブラリーの中にある（Nocturne の docs/nocturne-native-abi.md の §0）。
+        mod nocturne;
+        pub use nocturne::*;
     }
     target_family = "wasm" => {
         mod types;
@@ -243,10 +247,4 @@ unsafe extern "C" {}
 
 #[cfg(all(target_os = "wasi", panic = "unwind"))]
 #[link(name = "unwind")]
-unsafe extern "C" {}
-
-// Nocturne の C++ のランタイム cxx.NLIB（SDK の Lib）の中の libunwind。プロセスに一つの共有ライブラリーで、
-// アンワインダーはこの中にだけある。
-#[cfg(target_os = "nocturne")]
-#[link(name = "cxx")]
 unsafe extern "C" {}

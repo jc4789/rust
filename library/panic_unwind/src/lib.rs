@@ -8,6 +8,7 @@
 //! 2. MSVC targets use SEH in the `seh.rs` file.
 //! 3. Some targets use an aborting implementation in the `dummy.rs` or `hermit.rs` files.
 //! 4. All other targets use libunwind/libgcc in the `gcc.rs` file.
+//! 5. Nocturne では、中核のライブラリーの巻き戻し（`nocturne.rs`）。
 //!
 //! More documentation about each implementation can be found in the respective
 //! module.
@@ -36,13 +37,17 @@ cfg_select! {
         all(target_family = "windows", target_env = "gnu"),
         target_os = "psp",
         target_os = "xous",
-        target_os = "nocturne",
         target_os = "solid_asp3",
         all(target_family = "unix", not(any(target_os = "espidf", target_os = "nuttx"))),
         all(target_vendor = "fortanix", target_env = "sgx"),
         target_family = "wasm",
     ) => {
         #[path = "gcc.rs"]
+        mod imp;
+    }
+    all(target_os = "nocturne", not(miri)) => {
+        // 中核のライブラリーの巻き戻し（Nocturne の docs/nocturne-native-abi.md の §0「例外の受け渡し」）。
+        #[path = "nocturne.rs"]
         mod imp;
     }
     miri => {
