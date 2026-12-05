@@ -56,11 +56,13 @@ struct Encoder<'tcx> {
     out: String,
     /// 後ろの参照の表（5.3）：書いた型の番号。
     seen: FxHashMap<CType, usize>,
+    /// 表の次の番号（型にならない項も番号を使う）。
+    next: usize,
 }
 
 impl<'tcx> Encoder<'tcx> {
     fn new(tcx: TyCtxt<'tcx>) -> Self {
-        Encoder { tcx, out: String::new(), seen: FxHashMap::default() }
+        Encoder { tcx, out: String::new(), seen: FxHashMap::default(), next: 0 }
     }
 
     /// `f(` 引数 `)` [`w`] `->` 結果。外側の関数の型は表に入らない。
@@ -96,7 +98,8 @@ impl<'tcx> Encoder<'tcx> {
         }
     }
 
-    /// 型を書く。名前の付いた型は書いた時に、ほかの合成の型は中身を書いた後に表に入り、二度目からは `#` 番号になる。
+    /// 型を書く。合成の型は中身を書いた後に表に入り、二度目からは `#` 番号になる。名前の付いた型 `t(長さ:名前)` は、
+    /// 道の接頭辞 `長さ:名前`（5.3 の 1）と `t(...)`（5.3 の 2）の 2 件を表に入れ、型としては後の番号で参照する。
     fn write(&mut self, t: &CType) {
         if let CType::Basic(name) = t {
             self.out.push_str(name);
@@ -115,6 +118,7 @@ impl<'tcx> Encoder<'tcx> {
                 self.out.push(':');
                 self.out.push_str(name);
                 self.out.push(')');
+                self.next += 1;
             }
             CType::Const(inner) => {
                 self.out.push_str("c:");
@@ -144,8 +148,8 @@ impl<'tcx> Encoder<'tcx> {
                 self.write(result);
             }
         }
-        let id = self.seen.len();
-        self.seen.insert(t.clone(), id);
+        self.seen.insert(t.clone(), self.next);
+        self.next += 1;
     }
 
     /// Rust の型を、同じ値を同じに渡す C の型にする（整数の幅の名前は Nocturne の C の型：`int64_t` は `long`、
@@ -171,6 +175,7 @@ impl<'tcx> Encoder<'tcx> {
             ty::Float(FloatTy::F16) => CType::Basic("f16"),
             ty::Float(FloatTy::F32) => CType::Basic("f32"),
             ty::Float(FloatTy::F64) => CType::Basic("f64"),
+            ty::Float(FloatTy::F128) => CType::Basic("f128"),
             ty::Tuple(fields) if fields.is_empty() => CType::Basic("void"),
             ty::Never => CType::Basic("void"),
             ty::RawPtr(pointee, mutability) | ty::Ref(_, pointee, mutability) if self.is_thin(ty) => {
