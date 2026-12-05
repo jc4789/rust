@@ -613,8 +613,8 @@ impl<'ll, 'tcx> IntrinsicCallBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
                     &[],
                     &[args[0].immediate(), args[1].immediate(), args[2].immediate()],
                 );
-                // `memcmp` returns the target's `int` (`i16` on some targets, `i64` on Nocturne), but the
-                // intrinsic is always `i32`. Only the sign matters, so a wider result becomes -1, 0 or 1.
+                // `memcmp` は target の `int` を返す（`i16` の target も、Nocturne の `i64` もある）が、この
+                // intrinsic はいつも `i32`。意味を持つのは符号だけなので、広い結果は -1、0、1 にする。
                 let i32_ty = self.type_ix(32);
                 if self.int_width(self.val_ty(cmp)).is_some_and(|width| width <= 32) {
                     self.sext(cmp, i32_ty)
