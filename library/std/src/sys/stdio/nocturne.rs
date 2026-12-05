@@ -1,9 +1,7 @@
-//! 標準の入出力：起動元が名付けた入力・出力・記録の流れ（`n_input`・`n_output`・`n_log`、
-//! docs/nocturne-native-abi.md §5）。
+//! 標準の入出力：起動フレーム（`STD_LAUNCH_SCHEMA`）で渡された入力・出力・記録の流れ。
 //!
-//! 端末やシェルの管（channel）、`> 名` の文書、コンソールのどれもが来る。渡されなかった流れは、読めば
-//! 終わり、書けば無いハンドルで、std は閉じた標準の流れとして扱う（`is_ebadf`）。読み書きは
-//! `sys::pal::stream`。std はハンドルへ直に書き、C の stdio の溜めを通らない。
+//! 管（チャンネル）やファイルが渡されればそこへ読み書きし、標準出力・標準エラーにハンドルが渡されていない時は
+//! OS の `"systemlog"` へ `n_log` で書く。標準入力が無い時は EOF（0）を返す。読み書きは `sys::pal::stream`。
 
 use crate::io::{self, IoSlice};
 use crate::sys::pal::stream::{Standard, Stream};

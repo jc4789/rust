@@ -1,24 +1,24 @@
-//! 名の無い管：channel の対（`n_channel_pair`）の上のバイトの流れ。
+//! 名の無い管：チャンネルの対（`n_channel_create`）の上のバイトの流れ。
 //!
 //! 一回の書込みが一つのメッセージになり、読む側はメッセージを流れとして読む（`sys::pal::stream`）。
-//! ハンドルの複製は無いので、`try_clone` は同じ流れを共有する。
+//! `try_clone` は同じ流れを共有する。
 
 use crate::fmt;
 use crate::io::{self, BorrowedCursor, IoSlice, IoSliceMut};
 use crate::os::nocturne::io::{BorrowedHandle, FromRawHandle, OwnedHandle};
 use crate::sync::Arc;
-use crate::sys::pal::cvt;
+use crate::sys::pal::{cvt, startup};
 use crate::sys::pal::stream::Stream;
 
 pub struct Pipe(Arc<Stream>);
 
 pub fn pipe() -> io::Result<(Pipe, Pipe)> {
-    let mut other = libc::n_channel { handle: -1 };
-    let mut first = libc::n_channel { handle: -1 };
-    cvt(unsafe { libc::n_channel_pair(&mut other, &mut first) })?;
-    // SAFETY: n_channel_pair が開いた二つのハンドルで、ほかに持ち主は無い。
-    let (a, b) = unsafe { (OwnedHandle::from_raw_handle(first.handle), OwnedHandle::from_raw_handle(other.handle)) };
-    Ok((Pipe::from_handle(a), Pipe::from_handle(b)))
+    let mut a: libc::n_handle = 0;
+    let mut b: libc::n_handle = 0;
+    cvt(unsafe { libc::n_channel_create(startup().job, &mut a, &mut b) })?;
+    // SAFETY: n_channel_create が開いた二つのハンドルで、ほかに持ち主は無い。
+    let (ha, hb) = unsafe { (OwnedHandle::from_raw_handle(a), OwnedHandle::from_raw_handle(b)) };
+    Ok((Pipe::from_handle(ha), Pipe::from_handle(hb)))
 }
 
 impl Pipe {

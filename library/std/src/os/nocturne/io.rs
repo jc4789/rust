@@ -1,22 +1,24 @@
-//! Nocturne のハンドル（docs/nocturne-native-abi.md §1）：カーネルの資源を指す種類つきの番号。
+//! Nocturne のハンドル（docs/nocturne-native-abi.md §1）：カーネルの資源を指す型付きの番号。
 //!
-//! 文書、channel、アプリ、網の接続などは全部ハンドルで、`n_handle_close` で閉じる。同じハンドルの二つ目の番号は
-//! `n_handle_duplicate`。子のアプリへは起動の引渡しの表（`CommandExt::pass_handle`）で渡す。
+//! ノード、ファイル、チャンネル、プロセス、ソケットなどは全部ハンドル（`n_handle`、64 bit。0 は「無い」）で、
+//! `n_handle_close` で閉じる。同じハンドルの複製は `n_handle_duplicate`。子のプロセスへは起動のフレームの添付
+//! （`CommandExt::pass_handle`）で渡す。
 
 #![stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use crate::marker::PhantomData;
 use crate::mem::ManuallyDrop;
+use crate::num::NonZero;
 use crate::sys::stream::Standard;
 use crate::sys::{AsInner, FromInner, IntoInner};
 use crate::{fmt, fs, io, net, process};
 
-/// ネイティブのハンドルの番号（`n_handle`）。
+/// ネイティブのハンドルの番号（`n_handle`）。0 は「無い」。
 #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
-pub type RawHandle = i32;
+pub type RawHandle = libc::n_handle;
 
-type ValidRawHandle = core::num::niche_types::NotAllOnes<RawHandle>;
+type ValidRawHandle = NonZero<RawHandle>;
 
 /// 借りたハンドル：持ち主が `'handle` の間は開いたまま。
 #[derive(Copy, Clone)]
@@ -39,27 +41,28 @@ pub struct OwnedHandle {
 impl BorrowedHandle<'_> {
     /// # Safety
     ///
-    /// `handle` は開いたハンドルで、返す値の寿命の間は開いたままでなければならない。-1 であってはならない。
+    /// `handle` は開いたハンドルで、返す値の寿命の間は開いたままでなければならない。0 であってはならない。
     #[inline]
     #[track_caller]
     #[rustc_const_stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
     #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
     pub const unsafe fn borrow_raw(handle: RawHandle) -> Self {
-        Self { handle: ValidRawHandle::new(handle).expect("handle != -1"), _phantom: PhantomData }
+        Self { handle: ValidRawHandle::new(handle).expect("handle != 0"), _phantom: PhantomData }
     }
 
-    /// ハンドルの種類（中核の契約の `kind` の値）。
+    /// ハンドルの型の名前（問い `"type"`）。
     #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
-    pub fn kind(&self) -> io::Result<u32> {
-        crate::sys::cvt(unsafe { libc::n_handle_kind(crate::sys::handle(self.as_raw_handle())) }).map(|k| k as u32)
+    pub fn type_name(&self) -> io::Result<crate::string::String> {
+        let bytes = crate::sys::handle_type_name(self.as_raw_handle())?;
+        Ok(crate::string::String::from_utf8_lossy(&bytes).into_owned())
     }
 }
 
 impl OwnedHandle {
-    /// ハンドルの種類（中核の契約の `kind` の値）。
+    /// ハンドルの型の名前（問い `"type"`）。
     #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
-    pub fn kind(&self) -> io::Result<u32> {
-        self.as_handle().kind()
+    pub fn type_name(&self) -> io::Result<crate::string::String> {
+        self.as_handle().type_name()
     }
 }
 
@@ -75,7 +78,7 @@ pub trait AsRawHandle {
 pub trait FromRawHandle {
     /// # Safety
     ///
-    /// `handle` は開いたハンドルで、持ち主はこの値だけになる。
+    /// `handle` は開いたハンドルで、持ち主はこの値だけになる。0 であってはならない。
     #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
     unsafe fn from_raw_handle(handle: RawHandle) -> Self;
 }
@@ -138,7 +141,7 @@ impl AsHandle for BorrowedHandle<'_> {
 impl AsRawHandle for BorrowedHandle<'_> {
     #[inline]
     fn as_raw_handle(&self) -> RawHandle {
-        self.handle.as_inner()
+        self.handle.get()
     }
 }
 
@@ -154,7 +157,7 @@ impl AsHandle for OwnedHandle {
 impl AsRawHandle for OwnedHandle {
     #[inline]
     fn as_raw_handle(&self) -> RawHandle {
-        self.handle.as_inner()
+        self.handle.get()
     }
 }
 
@@ -162,7 +165,7 @@ impl AsRawHandle for OwnedHandle {
 impl IntoRawHandle for OwnedHandle {
     #[inline]
     fn into_raw_handle(self) -> RawHandle {
-        ManuallyDrop::new(self).handle.as_inner()
+        ManuallyDrop::new(self).handle.get()
     }
 }
 
@@ -171,7 +174,7 @@ impl FromRawHandle for OwnedHandle {
     #[inline]
     #[track_caller]
     unsafe fn from_raw_handle(handle: RawHandle) -> Self {
-        Self { handle: ValidRawHandle::new(handle).expect("handle != -1") }
+        Self { handle: ValidRawHandle::new(handle).expect("handle != 0") }
     }
 }
 
@@ -180,7 +183,7 @@ impl Drop for OwnedHandle {
     #[inline]
     fn drop(&mut self) {
         // 持つのは開いたハンドルだけなので、閉じる失敗は起きない。
-        unsafe { libc::n_handle_close(crate::sys::handle(self.handle.as_inner())) };
+        unsafe { libc::n_handle_close(self.handle.get()) };
     }
 }
 
@@ -236,15 +239,14 @@ macro_rules! borrows_handle {
 
 borrows_handle! {
     fs::File => |f| f.as_inner().as_handle(),
-    // 標準の入出力は起動元が名付けた流れで、アプリの寿命の間ある。渡されなかった流れは
-    // `stream::ABSENT`（開いたハンドルではない番号）。
+    // 標準の入出力は起動フレームで渡された流れ。渡されなかった流れは `stream::ABSENT`（-1、開いたハンドルではない）。
     io::Stdin => |_s| unsafe { BorrowedHandle::borrow_raw(Standard::Input.raw()) },
     io::StdinLock<'_> => |_s| unsafe { BorrowedHandle::borrow_raw(Standard::Input.raw()) },
     io::Stdout => |_s| unsafe { BorrowedHandle::borrow_raw(Standard::Output.raw()) },
     io::StdoutLock<'_> => |_s| unsafe { BorrowedHandle::borrow_raw(Standard::Output.raw()) },
     io::Stderr => |_s| unsafe { BorrowedHandle::borrow_raw(Standard::Log.raw()) },
     io::StderrLock<'_> => |_s| unsafe { BorrowedHandle::borrow_raw(Standard::Log.raw()) },
-    // 子のアプリとの channel、名の無い管、子のアプリ（種類 app）。
+    // 子のプロセスとのチャンネル、名の無い管、子のプロセス（型 process）。
     process::ChildStdin => |c| c.as_inner().as_handle(),
     process::ChildStdout => |c| c.as_inner().as_handle(),
     process::ChildStderr => |c| c.as_inner().as_handle(),
@@ -324,7 +326,7 @@ impl From<fs::File> for OwnedHandle {
     }
 }
 
-/// 文書のハンドルを `File` にする（位置は 0 から）。
+/// ファイルのハンドルを `File` にする（位置は 0 から）。
 #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
 impl From<OwnedHandle> for fs::File {
     #[inline]

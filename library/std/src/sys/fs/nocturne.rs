@@ -1,21 +1,27 @@
-//! C: の文書とフォルダー（docs/nocturne-native-abi.md §3）。
+//! ストアのノードとファイル（docs/nocturne-native-abi.md §3）。
 //!
-//! `File` は文書のハンドル（`n_document_open`）。カーネルに共有の位置は無いので、`File` が自分の位置を
-//! 持つ。末尾へ足す `File` は、書くたびに排他を取って末尾に書く。パスはカーネルへ渡す前に今の
-//! フォルダーで完全にする。権限の bit、記号のリンク、ハードリンクは無い：権限はいつも書ける形で、
-//! リンクは作れない。時刻は C: の更新時刻（秒とその中の ns）。
+//! `File` はファイルのハンドル（`n_handle_open` + `N_STORE_OPEN_SCHEMA`）。カーネルに共有の位置は
+//! 無いので、`File` が自分の位置を持つ。末尾へ足す `File` は `N_STORE_APPEND` で原子的に末尾へ書く。
+//! パスはプロセスが保持するノードハンドル群（作業ディレクトリー、`program`、`system`、起動フレームの
+//! 添付ハンドル）から最長一致で解決する。権限の bit、記号のリンク、ハードリンクは無い。
 
 use crate::ffi::OsString;
 use crate::fmt;
 use crate::fs::TryLockError;
 use crate::hash::Hash;
 use crate::io::{self, BorrowedCursor, IoSlice, IoSliceMut, SeekFrom};
-use crate::os::nocturne::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
+use crate::mem::size_of;
+use crate::os::nocturne::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use crate::path::{Path, PathBuf};
 use crate::sync::atomic::{AtomicU64, Ordering};
 pub use crate::sys::fs::common::{Dir, ExtraHomeDirs, ExtraMediaDirs, copy, exists, remove_dir_all};
-use crate::sys::pal::{cvt, error_code, failed_with, path_from_bytes, unsupported, with_complete_path};
+use crate::sys::pal::{
+    c_bytes, cvt, error_code, failed_with, frame_slice_bytes, handle_path, io_call, n_text,
+    open_store, path_from_bytes, query_frame, resolve_parent, unsupported, with_complete_path,
+};
 use crate::sys::time::SystemTime;
+
+const NODE_GENERAL: &[u8] = b"node_general";
 
 pub struct File {
     handle: OwnedHandle,
@@ -29,11 +35,12 @@ pub struct File {
 #[derive(Clone)]
 pub struct FileAttr {
     size: u64,
-    kind: u32,
+    is_file: bool,
+    node_type: String,
+    created: i64,
     modified: i64,
-    modified_ns: u32,
-    id: u64,
-    owner: u32,
+    volume_id: u64,
+    node_id: u64,
 }
 
 pub struct ReadDir {
@@ -57,13 +64,13 @@ pub struct OpenOptions {
     create_new: bool,
 }
 
-/// C: の項目が持つ時刻は更新時刻だけ（読んだ時刻として見えるのも同じ値）。
+/// ストアの項目が変更できる時刻は更新時刻。
 #[derive(Copy, Clone, Debug, Default)]
 pub struct FileTimes {
     modified: Option<SystemTime>,
 }
 
-/// C: に権限の bit は無い：どの項目も書ける形として見える。
+/// ストアに権限の bit は無い：権利はハンドルが決める。
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct FilePermissions {
     readonly: bool,
@@ -71,7 +78,7 @@ pub struct FilePermissions {
 
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
 pub struct FileType {
-    kind: u32,
+    is_file: bool,
 }
 
 #[derive(Debug)]
@@ -81,27 +88,33 @@ fn invalid(msg: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg)
 }
 
-fn info(path: &[u8]) -> io::Result<FileAttr> {
-    let mut e = libc::n_entry::default();
-    cvt(unsafe { libc::n_entry_info(path.as_ptr(), path.len(), &mut e) })?;
-    Ok(FileAttr::from_entry(&e))
+fn query_info_handle(handle: libc::n_handle) -> io::Result<FileAttr> {
+    let (buf, _got) = query_frame(handle, c_bytes(libc::N_STORE_QUERY_INFO), libc::N_STORE_INFO_SCHEMA)?;
+    let frame = buf.as_ptr().cast::<libc::n_frame>();
+    if unsafe { (*frame).payload_bytes } < size_of::<libc::n_store_info>() as u64 {
+        return Err(error_code(libc::N_ERR_CORRUPT));
+    }
+    let info = unsafe { &*libc::n_frame_payload(frame).cast::<libc::n_store_info>() };
+    let ty_bytes = frame_slice_bytes(frame, info.type_)?;
+    let is_file = ty_bytes.as_slice() == c_bytes(libc::N_TYPE_FILE);
+    let node_type = String::from_utf8_lossy(&ty_bytes).into_owned();
+    Ok(FileAttr {
+        size: info.size,
+        is_file,
+        node_type,
+        created: info.created,
+        modified: info.modified,
+        volume_id: info.volume_id,
+        node_id: info.node_id,
+    })
 }
 
-const FOLDER: u32 = libc::N_KIND_FOLDER.0;
-const DOCUMENT: u32 = libc::N_KIND_DOCUMENT.0;
+fn info(full: &[u8]) -> io::Result<FileAttr> {
+    let h = open_store(full, libc::N_STORE_ACCESS_READ, 0, None)?;
+    query_info_handle(h.as_raw_handle())
+}
 
 impl FileAttr {
-    fn from_entry(e: &libc::n_entry) -> FileAttr {
-        FileAttr {
-            size: e.size,
-            kind: e.kind.0,
-            modified: e.modified,
-            modified_ns: e.modified_ns,
-            id: e.id,
-            owner: e.owner,
-        }
-    }
-
     pub fn size(&self) -> u64 {
         self.size
     }
@@ -111,28 +124,32 @@ impl FileAttr {
     }
 
     pub fn file_type(&self) -> FileType {
-        FileType { kind: self.kind }
+        FileType { is_file: self.is_file }
     }
 
     pub fn modified(&self) -> io::Result<SystemTime> {
-        Ok(SystemTime::from_store(self.modified, self.modified_ns))
+        Ok(SystemTime::from_wall_ns(self.modified))
     }
 
-    /// C: は読んだ時刻を持たない。
+    /// ストアは読んだ時刻を持たない。
     pub fn accessed(&self) -> io::Result<SystemTime> {
-        Err(io::const_error!(io::ErrorKind::Unsupported, "C: does not keep access times"))
+        Err(io::const_error!(io::ErrorKind::Unsupported, "store does not keep access times"))
     }
 
     pub fn created(&self) -> io::Result<SystemTime> {
-        Err(io::const_error!(io::ErrorKind::Unsupported, "C: does not keep creation times"))
+        Ok(SystemTime::from_wall_ns(self.created))
     }
 
     pub fn id(&self) -> u64 {
-        self.id
+        self.node_id
     }
 
-    pub fn owner(&self) -> u32 {
-        self.owner
+    pub fn volume_id(&self) -> u64 {
+        self.volume_id
+    }
+
+    pub fn node_type(&self) -> &str {
+        &self.node_type
     }
 }
 
@@ -146,13 +163,13 @@ impl FilePermissions {
     }
 }
 
-/// 読取り専用にする権限は C: に無い。書ける形はもともとの形なので、それだけを受ける。
+/// 読取り専用にする権限の bit は無い。書ける形だけを受ける。
 fn apply_permissions(perm: &FilePermissions) -> io::Result<()> {
     if perm.readonly { unsupported() } else { Ok(()) }
 }
 
 impl FileTimes {
-    /// C: は読んだ時刻を持たないので、この値は使わない。
+    /// ストアは読んだ時刻を持たないので、この値は使わない。
     pub fn set_accessed(&mut self, _t: SystemTime) {}
 
     pub fn set_modified(&mut self, t: SystemTime) {
@@ -162,11 +179,11 @@ impl FileTimes {
 
 impl FileType {
     pub fn is_dir(&self) -> bool {
-        self.kind == FOLDER
+        !self.is_file
     }
 
     pub fn is_file(&self) -> bool {
-        self.kind == DOCUMENT
+        self.is_file
     }
 
     pub fn is_symlink(&self) -> bool {
@@ -261,40 +278,33 @@ impl OpenOptions {
     }
 }
 
-fn open_handle(full: &[u8], access: libc::n_document_access) -> io::Result<OwnedHandle> {
-    let mut h = libc::n_document { handle: -1 };
-    cvt(unsafe { libc::n_document_open(full.as_ptr(), full.len(), access, &mut h) })?;
-    // SAFETY: n_document_open が開いたハンドルで、ほかに持ち主は無い。
-    Ok(unsafe { OwnedHandle::from_raw_handle(h.handle) })
-}
-
 impl File {
     pub fn open(path: &Path, opts: &OpenOptions) -> io::Result<File> {
         opts.check()?;
         with_complete_path(path, &|full| {
-            let handle = if opts.create_new {
-                open_handle(full, libc::n_document_access::CREATE)?
-            } else if opts.writes() {
-                let h = match open_handle(full, libc::n_document_access::EDIT) {
-                    Err(e) if opts.create && e.raw_os_error() == Some(libc::N_ERR_NOT_FOUND as i32) => {
-                        match open_handle(full, libc::n_document_access::CREATE) {
-                            // その間にほかが作った。
-                            Err(e) if e.raw_os_error() == Some(libc::N_ERR_EXISTS as i32) => {
-                                open_handle(full, libc::n_document_access::EDIT)?
-                            }
-                            other => other?,
-                        }
-                    }
-                    other => other?,
-                };
-                if opts.truncate {
-                    let document = libc::n_document { handle: h.as_raw_handle() };
-                    cvt(unsafe { libc::n_document_set_size(document, 0) })?;
-                }
-                h
+            let mut access = 0u64;
+            if opts.read {
+                access |= libc::N_STORE_ACCESS_READ;
+            }
+            if opts.writes() {
+                access |= libc::N_STORE_ACCESS_WRITE;
+            }
+            let flags = if opts.create_new {
+                libc::N_STORE_OPEN_CREATE | libc::N_STORE_OPEN_NEW
+            } else if opts.create {
+                libc::N_STORE_OPEN_CREATE
             } else {
-                open_handle(full, libc::n_document_access::READ)?
+                0
             };
+            let create_type = if flags != 0 { Some(c_bytes(libc::N_TYPE_FILE)) } else { None };
+            let handle = open_store(full, access, flags, create_type)?;
+            // 書き込みを開く時にディレクトリ（ノード）だった場合は誤りにする。
+            if opts.writes() && !query_info_handle(handle.as_raw_handle())?.is_file {
+                return Err(io::Error::from(io::ErrorKind::IsADirectory));
+            }
+            if opts.truncate && !opts.create_new {
+                io_call(libc::N_STORE_SET_SIZE, handle.as_raw_handle(), [0, 0, 0, 0])?;
+            }
             Ok(File {
                 handle,
                 pos: AtomicU64::new(0),
@@ -305,13 +315,12 @@ impl File {
         })
     }
 
-    /// 文書のハンドルから（位置は 0、書けるかはカーネルが確かめる）。
+    /// ファイルのハンドルから（位置は 0、書けるかはカーネルが確かめる）。
     pub fn from_handle(handle: OwnedHandle) -> File {
         File { handle, pos: AtomicU64::new(0), writable: true, append: false, path: None }
     }
 
     pub fn as_handle(&self) -> BorrowedHandle<'_> {
-        use crate::os::nocturne::io::AsHandle;
         self.handle.as_handle()
     }
 
@@ -319,43 +328,48 @@ impl File {
         self.handle
     }
 
-    fn raw(&self) -> i32 {
+    fn raw(&self) -> libc::n_handle {
         self.handle.as_raw_handle()
     }
 
-    fn document(&self) -> libc::n_document {
-        libc::n_document { handle: self.raw() }
-    }
-
-    fn document_size(&self) -> io::Result<u64> {
-        let mut size = 0u64;
-        cvt(unsafe { libc::n_document_size(self.document(), &mut size) })?;
-        Ok(size)
+    fn file_size(&self) -> io::Result<u64> {
+        Ok(self.file_attr()?.size)
     }
 
     pub fn file_attr(&self) -> io::Result<FileAttr> {
-        // ハンドルは名でなく文書そのものを指す：開いた後に移されても同じ文書の欄。
-        let mut e = libc::n_entry::default();
-        cvt(unsafe { libc::n_document_info(self.document(), &mut e) })?;
-        Ok(FileAttr::from_entry(&e))
+        query_info_handle(self.raw())
     }
 
     pub fn fsync(&self) -> io::Result<()> {
-        // 媒体に届くまで待つ。
-        cvt(unsafe { libc::n_document_commit(self.document(), libc::n_document_commit_kind::WAIT) }).map(|_| ())
+        io_call(libc::N_STORE_COMMIT, self.raw(), [0, 0, 0, 0]).map(|_| ())
     }
 
     pub fn datasync(&self) -> io::Result<()> {
         self.fsync()
     }
 
-    /// 文書の全部の錠（`n_document_claim`）：共有の錠は幾つでも並び、排他の錠はほかの錠と並ばない。
-    fn claim(&self, how: libc::n_document_claim_kind) -> io::Result<()> {
-        cvt(unsafe { libc::n_document_claim(self.document(), 0, libc::N_DOCUMENT_WHOLE, how, 1) }).map(|_| ())
+    /// ファイルの全部の錠（`N_STORE_LOCK`）：`shared = 1` は共有、`0` は排他。
+    fn lock_op(&self, shared: bool, wait: bool) -> libc::n_result {
+        let sqe = libc::n_io_sqe {
+            op: libc::N_STORE_LOCK,
+            handle: self.raw(),
+            key: 0,
+            flags: 0,
+            args: [0, libc::N_STORE_WHOLE, shared as u64, wait as u64],
+        };
+        unsafe { libc::n_io_call(&sqe, crate::ptr::null_mut()) }
     }
 
-    fn try_claim(&self, how: libc::n_document_claim_kind) -> Result<(), TryLockError> {
-        let r = unsafe { libc::n_document_claim(self.document(), 0, libc::N_DOCUMENT_WHOLE, how, 0) };
+    pub fn lock(&self) -> io::Result<()> {
+        cvt(self.lock_op(false, true)).map(|_| ())
+    }
+
+    pub fn lock_shared(&self) -> io::Result<()> {
+        cvt(self.lock_op(true, true)).map(|_| ())
+    }
+
+    pub fn try_lock(&self) -> Result<(), TryLockError> {
+        let r = self.lock_op(false, false);
         if failed_with(r, libc::N_ERR_NOT_READY) {
             Err(TryLockError::WouldBlock)
         } else {
@@ -363,33 +377,33 @@ impl File {
         }
     }
 
-    pub fn lock(&self) -> io::Result<()> {
-        self.claim(libc::n_document_claim_kind::EXCLUSIVE)
-    }
-
-    pub fn lock_shared(&self) -> io::Result<()> {
-        self.claim(libc::n_document_claim_kind::SHARED)
-    }
-
-    pub fn try_lock(&self) -> Result<(), TryLockError> {
-        self.try_claim(libc::n_document_claim_kind::EXCLUSIVE)
-    }
-
     pub fn try_lock_shared(&self) -> Result<(), TryLockError> {
-        self.try_claim(libc::n_document_claim_kind::SHARED)
+        let r = self.lock_op(true, false);
+        if failed_with(r, libc::N_ERR_NOT_READY) {
+            Err(TryLockError::WouldBlock)
+        } else {
+            cvt(r).map(|_| ()).map_err(TryLockError::Error)
+        }
     }
 
     pub fn unlock(&self) -> io::Result<()> {
-        cvt(unsafe { libc::n_document_release(self.document(), 0, libc::N_DOCUMENT_WHOLE) }).map(|_| ())
+        io_call(libc::N_STORE_UNLOCK, self.raw(), [0, libc::N_STORE_WHOLE, 0, 0]).map(|_| ())
     }
 
     pub fn truncate(&self, size: u64) -> io::Result<()> {
-        cvt(unsafe { libc::n_document_set_size(self.document(), size) }).map(|_| ())
+        io_call(libc::N_STORE_SET_SIZE, self.raw(), [size, 0, 0, 0]).map(|_| ())
     }
 
     pub fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
         let pos = self.pos.load(Ordering::Relaxed);
-        let n = cvt(unsafe { libc::n_document_read_at(self.document(), pos, buf.as_mut_ptr(), buf.len()) })?;
+        let (n, _) = io_call(
+            libc::N_STORE_READ,
+            self.raw(),
+            [pos, buf.as_mut_ptr() as u64, buf.len() as u64, 0],
+        )?;
         self.pos.store(pos + n, Ordering::Relaxed);
         Ok(n as usize)
     }
@@ -416,20 +430,21 @@ impl File {
         }
         if !self.append {
             let pos = self.pos.load(Ordering::Relaxed);
-            let n = cvt(unsafe { libc::n_document_write_at(self.document(), pos, buf.as_ptr(), buf.len()) })?;
+            let (n, _) = io_call(
+                libc::N_STORE_WRITE,
+                self.raw(),
+                [pos, buf.as_ptr() as u64, buf.len() as u64, 0],
+            )?;
             self.pos.store(pos + n, Ordering::Relaxed);
             return Ok(n as usize);
         }
-        // 排他が、同じ文書へ足すほかの書き手と同じ末尾に書くのを防ぐ。
-        self.claim(libc::n_document_claim_kind::EXCLUSIVE)?;
-        let result = (|| {
-            let end = self.document_size()?;
-            let n = cvt(unsafe { libc::n_document_write_at(self.document(), end, buf.as_ptr(), buf.len()) })?;
-            self.pos.store(end + n, Ordering::Relaxed);
-            Ok(n as usize)
-        })();
-        self.unlock()?;
-        result
+        let (written_at, _) = io_call(
+            libc::N_STORE_APPEND,
+            self.raw(),
+            [buf.as_ptr() as u64, buf.len() as u64, 0, 0],
+        )?;
+        self.pos.store(written_at + buf.len() as u64, Ordering::Relaxed);
+        Ok(buf.len())
     }
 
     pub fn write_vectored(&self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
@@ -449,7 +464,7 @@ impl File {
         let target = match pos {
             SeekFrom::Start(n) => Some(n),
             SeekFrom::Current(d) => self.pos.load(Ordering::Relaxed).checked_add_signed(d),
-            SeekFrom::End(d) => self.document_size()?.checked_add_signed(d),
+            SeekFrom::End(d) => self.file_size()?.checked_add_signed(d),
         };
         let target =
             target.ok_or_else(|| invalid("invalid seek to a negative or overflowing position"))?;
@@ -458,28 +473,23 @@ impl File {
     }
 
     pub fn size(&self) -> Option<io::Result<u64>> {
-        Some(self.document_size())
+        Some(self.file_size())
     }
 
     pub fn tell(&self) -> io::Result<u64> {
         Ok(self.pos.load(Ordering::Relaxed))
     }
 
-    /// ハンドルの複製は無い：同じパスの文書を開き直す（位置は写す）。
+    /// 同じハンドルの複製（`n_handle_duplicate`、位置は写す）。
     pub fn duplicate(&self) -> io::Result<File> {
-        let Some(path) = &self.path else {
-            return Err(io::const_error!(
-                io::ErrorKind::Unsupported,
-                "a File made from a handle has no path to open again",
-            ));
-        };
-        let access = if self.writable { libc::n_document_access::EDIT } else { libc::n_document_access::READ };
+        let mut dup: libc::n_handle = 0;
+        cvt(unsafe { libc::n_handle_duplicate(self.raw(), 0, &mut dup) })?;
         Ok(File {
-            handle: open_handle(path, access)?,
+            handle: unsafe { OwnedHandle::from_raw_handle(dup) },
             pos: AtomicU64::new(self.pos.load(Ordering::Relaxed)),
             writable: self.writable,
             append: self.append,
-            path: Some(path.clone()),
+            path: self.path.clone(),
         })
     }
 
@@ -487,13 +497,21 @@ impl File {
         apply_permissions(&perm)
     }
 
-    /// 更新時刻は、このハンドルの次の保存が記す（`n_document_set_modified`）。後の書込みが取り消す。
+    /// 更新時刻を変える（`N_STORE_SET_MODIFIED`）。
     pub fn set_times(&self, times: FileTimes) -> io::Result<()> {
         let Some(modified) = times.modified else { return Ok(()) };
-        let ns = modified.wall_ns().ok_or_else(|| {
-            io::const_error!(io::ErrorKind::InvalidInput, "the time is past what C: keeps")
+        let mut ns = modified.wall_ns().ok_or_else(|| {
+            io::const_error!(io::ErrorKind::InvalidInput, "the time is past what store keeps")
         })?;
-        cvt(unsafe { libc::n_document_set_modified(self.document(), ns) }).map(|_| ())
+        cvt(unsafe {
+            libc::n_handle_call(
+                self.raw(),
+                libc::N_STORE_SET_MODIFIED,
+                (&raw mut ns).cast(),
+                size_of::<i64>() as u64,
+            )
+        })
+        .map(|_| ())
     }
 }
 
@@ -514,68 +532,159 @@ impl DirBuilder {
     }
 
     pub fn mkdir(&self, p: &Path) -> io::Result<()> {
-        with_complete_path(p, &|full| cvt(unsafe { libc::n_folder_create(full.as_ptr(), full.len()) }).map(|_| ()))
+        with_complete_path(p, &|full| {
+            let _ = open_store(
+                full,
+                libc::N_STORE_ACCESS_READ,
+                libc::N_STORE_OPEN_CREATE | libc::N_STORE_OPEN_NEW,
+                Some(NODE_GENERAL),
+            )?;
+            Ok(())
+        })
     }
+}
+
+/// ノード `dir` の子を `N_STORE_LIST` で全件読む。
+fn list_children(dir: libc::n_handle, volume_id: u64, root: &Path) -> io::Result<Vec<DirEntry>> {
+    let mut entries = Vec::new();
+    let mut after: Vec<u8> = Vec::new();
+    let mut words: usize = 1024; // 8 KiB から開始
+    loop {
+        let mut buf = vec![0u64; words];
+        let cap = buf.len() * size_of::<u64>();
+        let after_ptr = if after.is_empty() { 0 } else { after.as_ptr() as u64 };
+        let sqe = libc::n_io_sqe {
+            op: libc::N_STORE_LIST,
+            handle: dir,
+            key: 0,
+            flags: 0,
+            args: [after_ptr, after.len() as u64, buf.as_mut_ptr() as u64, cap as u64],
+        };
+        let mut info = 0u64;
+        let r = unsafe { libc::n_io_call(&sqe, &mut info) };
+        if failed_with(r, libc::N_ERR_TOO_LARGE) {
+            words = words.checked_mul(2).ok_or_else(|| error_code(libc::N_ERR_TOO_LARGE))?;
+            continue;
+        }
+        let count = cvt(r)? as usize;
+        let more = info != 0;
+        let frame = buf.as_ptr().cast::<libc::n_frame>();
+        if count > 0 {
+            if !unsafe { libc::n_frame_fits(frame, cap as u64) }
+                || !unsafe { libc::n_frame_is(frame, libc::N_STORE_LIST_SCHEMA) }
+            {
+                return Err(error_code(libc::N_ERR_CORRUPT));
+            }
+            let payload_bytes = unsafe { (*frame).payload_bytes } as usize;
+            let needed = count
+                .checked_mul(size_of::<libc::n_store_child>())
+                .ok_or_else(|| error_code(libc::N_ERR_CORRUPT))?;
+            if payload_bytes < needed {
+                return Err(error_code(libc::N_ERR_CORRUPT));
+            }
+            let children = unsafe {
+                crate::slice::from_raw_parts(
+                    libc::n_frame_payload(frame).cast::<libc::n_store_child>(),
+                    count,
+                )
+            };
+            let mut last_name: Option<Vec<u8>> = None;
+            for c in children {
+                let name_bytes = frame_slice_bytes(frame, c.name)?;
+                let ty_bytes = frame_slice_bytes(frame, c.type_)?;
+                let is_file = ty_bytes.as_slice() == c_bytes(libc::N_TYPE_FILE);
+                let node_type = String::from_utf8_lossy(&ty_bytes).into_owned();
+                last_name = Some(name_bytes.clone());
+                entries.push(DirEntry {
+                    root: root.to_path_buf(),
+                    // SAFETY: ストアの名前は UTF-8 バイト列。
+                    name: unsafe { OsString::from_encoded_bytes_unchecked(name_bytes) },
+                    attr: FileAttr {
+                        size: c.size,
+                        is_file,
+                        node_type,
+                        created: c.created,
+                        modified: c.modified,
+                        volume_id,
+                        node_id: c.node_id,
+                    },
+                });
+            }
+            if let Some(last) = last_name {
+                after = last;
+            } else {
+                break;
+            }
+        }
+        if !more || count == 0 {
+            break;
+        }
+    }
+    Ok(entries)
 }
 
 pub fn readdir(p: &Path) -> io::Result<ReadDir> {
     with_complete_path(p, &|full| {
-        // 一度に読む項の数。フォルダーの大きさに上限は無いので、start を進めて終わりまで読む。
-        const BATCH: usize = 64;
-        let mut batch = vec![libc::n_entry::default(); BATCH];
-        let mut entries = Vec::new();
-        let mut start = 0u64;
-        loop {
-            let left = cvt(unsafe {
-                libc::n_folder_list(
-                    full.as_ptr(),
-                    full.len(),
-                    batch.as_mut_ptr(),
-                    batch.len(),
-                    size_of::<libc::n_entry>(),
-                    start,
-                )
-            })? as usize;
-            let got = left.min(batch.len());
-            for e in &batch[..got] {
-                let length = e.name.iter().position(|&b| b == 0).unwrap_or(e.name.len());
-                entries.push(DirEntry {
-                    root: p.to_path_buf(),
-                    // SAFETY: 名前はただのバイト。
-                    name: unsafe { OsString::from_encoded_bytes_unchecked(e.name[..length].to_vec()) },
-                    attr: FileAttr::from_entry(e),
-                });
-            }
-            if left <= batch.len() {
-                break;
-            }
-            start += got as u64;
+        let dir = open_store(full, libc::N_STORE_ACCESS_READ, 0, None)?;
+        let attr = query_info_handle(dir.as_raw_handle())?;
+        if attr.is_file {
+            return Err(io::Error::from(io::ErrorKind::NotADirectory));
         }
+        let entries = list_children(dir.as_raw_handle(), attr.volume_id, p)?;
         Ok(ReadDir { root: p.to_path_buf(), entries: entries.into_iter() })
     })
 }
 
 pub fn unlink(p: &Path) -> io::Result<()> {
     with_complete_path(p, &|full| {
-        if info(full)?.kind == FOLDER {
-            return Err(error_code(libc::N_ERR_IS_FOLDER));
+        if !info(full)?.is_file {
+            return Err(io::Error::from(io::ErrorKind::IsADirectory));
         }
-        cvt(unsafe { libc::n_entry_remove(full.as_ptr(), full.len()) }).map(|_| ())
+        let (parent, name) = resolve_parent(full, true)?;
+        let mut arg = libc::n_store_name { name: n_text(&name) };
+        cvt(unsafe {
+            libc::n_handle_call(
+                parent.as_raw_handle(),
+                libc::N_STORE_REMOVE,
+                (&raw mut arg).cast(),
+                size_of::<libc::n_store_name>() as u64,
+            )
+        })
+        .map(|_| ())
     })
 }
 
-/// 既にある文書は一つの確定で置き換わる（`n_entry_replace`）。
+fn move_op(old: &Path, new: &Path, op: u64) -> io::Result<()> {
+    with_complete_path(old, &|old_full| {
+        with_complete_path(new, &|new_full| {
+            let (old_parent, old_name) = resolve_parent(old_full, true)?;
+            let (new_parent, new_name) = resolve_parent(new_full, true)?;
+            let mut arg = libc::n_store_move {
+                name: n_text(&old_name),
+                to: new_parent.as_raw_handle(),
+                to_name: n_text(&new_name),
+            };
+            cvt(unsafe {
+                libc::n_handle_call(
+                    old_parent.as_raw_handle(),
+                    op,
+                    (&raw mut arg).cast(),
+                    size_of::<libc::n_store_move>() as u64,
+                )
+            })
+            .map(|_| ())
+        })
+    })
+}
+
+/// 既にあるファイルは一つのコミットで置き換わる（`N_STORE_REPLACE`）。
 pub fn rename(old: &Path, new: &Path) -> io::Result<()> {
-    with_complete_path(old, &|old| {
-        with_complete_path(new, &|new| cvt(unsafe { libc::n_entry_replace(old.as_ptr(), old.len(), new.as_ptr(), new.len()) }).map(|_| ()))
-    })
+    move_op(old, new, libc::N_STORE_REPLACE)
 }
 
-/// 既にある名前を決して上書きしない（`n_entry_move`）。
+/// 既にある名前を決して上書きしない（`N_STORE_MOVE`）。
 pub fn rename_noreplace(old: &Path, new: &Path) -> io::Result<()> {
-    with_complete_path(old, &|old| {
-        with_complete_path(new, &|new| cvt(unsafe { libc::n_entry_move(old.as_ptr(), old.len(), new.as_ptr(), new.len()) }).map(|_| ()))
-    })
+    move_op(old, new, libc::N_STORE_MOVE)
 }
 
 pub fn set_perm(p: &Path, perm: FilePermissions) -> io::Result<()> {
@@ -587,13 +696,25 @@ pub fn set_perm_nofollow(p: &Path, perm: FilePermissions) -> io::Result<()> {
     set_perm(p, perm)
 }
 
-/// 項目（文書もフォルダーも）の時刻を今変える（`n_entry_set_modified`）。文書は次の保存が自分の時刻を記す。
+/// 項目（ファイルもノードも）の更新時刻を変える（`N_STORE_SET_MODIFIED`）。
 pub fn set_times(p: &Path, times: FileTimes) -> io::Result<()> {
     let Some(modified) = times.modified else { return Ok(()) };
     let ns = modified.wall_ns().ok_or_else(|| {
-        io::const_error!(io::ErrorKind::InvalidInput, "the time is past what C: keeps")
+        io::const_error!(io::ErrorKind::InvalidInput, "the time is past what store keeps")
     })?;
-    with_complete_path(p, &|full| cvt(unsafe { libc::n_entry_set_modified(full.as_ptr(), full.len(), ns) }).map(|_| ()))
+    with_complete_path(p, &|full| {
+        let h = open_store(full, libc::N_STORE_ACCESS_WRITE, 0, None)?;
+        let mut val = ns;
+        cvt(unsafe {
+            libc::n_handle_call(
+                h.as_raw_handle(),
+                libc::N_STORE_SET_MODIFIED,
+                (&raw mut val).cast(),
+                size_of::<i64>() as u64,
+            )
+        })
+        .map(|_| ())
+    })
 }
 
 /// リンクは無い。
@@ -603,14 +724,43 @@ pub fn set_times_nofollow(p: &Path, times: FileTimes) -> io::Result<()> {
 
 pub fn rmdir(p: &Path) -> io::Result<()> {
     with_complete_path(p, &|full| {
-        if info(full)?.kind != FOLDER {
-            return Err(error_code(libc::N_ERR_NOT_FOLDER));
+        let dir = open_store(full, libc::N_STORE_ACCESS_READ, 0, None)?;
+        let attr = query_info_handle(dir.as_raw_handle())?;
+        if attr.is_file {
+            return Err(io::Error::from(io::ErrorKind::NotADirectory));
         }
-        cvt(unsafe { libc::n_entry_remove(full.as_ptr(), full.len()) }).map(|_| ())
+        // `N_STORE_REMOVE` はノードの下を全部消すため、std の `remove_dir` 契約どおり空であることを確かめる。
+        let mut buf = [0u64; 128];
+        let sqe = libc::n_io_sqe {
+            op: libc::N_STORE_LIST,
+            handle: dir.as_raw_handle(),
+            key: 0,
+            flags: 0,
+            args: [0, 0, buf.as_mut_ptr() as u64, (buf.len() * size_of::<u64>()) as u64],
+        };
+        let mut info = 0u64;
+        let r = unsafe { libc::n_io_call(&sqe, &mut info) };
+        if r > 0 || info != 0 || failed_with(r, libc::N_ERR_TOO_LARGE) {
+            return Err(error_code(libc::N_ERR_NOT_EMPTY));
+        }
+        cvt(r)?;
+        drop(dir);
+
+        let (parent, name) = resolve_parent(full, true)?;
+        let mut arg = libc::n_store_name { name: n_text(&name) };
+        cvt(unsafe {
+            libc::n_handle_call(
+                parent.as_raw_handle(),
+                libc::N_STORE_REMOVE,
+                (&raw mut arg).cast(),
+                size_of::<libc::n_store_name>() as u64,
+            )
+        })
+        .map(|_| ())
     })
 }
 
-/// C: にリンクは無い。
+/// ストアにリンクは無い。
 pub fn readlink(_p: &Path) -> io::Result<PathBuf> {
     unsupported()
 }
@@ -631,10 +781,15 @@ pub fn lstat(p: &Path) -> io::Result<FileAttr> {
     stat(p)
 }
 
-/// 完全で、`.` と `..` を解いたパス。リンクが無いので、これがその項目の唯一の名。
+/// 項目を開いてストアの表示パス（問い `"path"`）を返す。
 pub fn canonicalize(p: &Path) -> io::Result<PathBuf> {
     with_complete_path(p, &|full| {
-        info(full)?;
-        Ok(path_from_bytes(full.to_vec()))
+        let h = open_store(full, libc::N_STORE_ACCESS_READ, 0, None)?;
+        let canonical = handle_path(h.as_raw_handle())?;
+        if canonical.is_empty() {
+            Ok(path_from_bytes(full.to_vec()))
+        } else {
+            Ok(path_from_bytes(canonical))
+        }
     })
 }

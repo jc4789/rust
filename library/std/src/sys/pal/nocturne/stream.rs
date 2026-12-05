@@ -1,24 +1,34 @@
-//! 一つのハンドルの上のバイトの流れ：標準の入出力、名の無い管、子のアプリとの channel。
+//! 一つのハンドルの上のバイトの流れ：標準の入出力、名の無い管、子のプロセスとのチャンネル。
 //!
-//! 標準の入出力は、起動元が名付けた入力・出力・記録の流れ（`n_input`・`n_output`・`n_log`）。番号は 0・1・2 に決まっておらず、渡されなかった流れは無い（[`ABSENT`]）。
-//!
-//! ハンドルの種類で読み書きが違う（docs/nocturne-native-abi.md §3、§4）：
-//! - 文書：位置はこちらが持つ（カーネルに共有の位置は無い）。出力の文書（シェルの `> 名`）へは、
-//!   C の stdio と同じく、排他を取って末尾へ書く。
-//! - コンソール：`n_console_receive` が押下を文字にする。押下が無ければイベントキューで待つ。書くのは
-//!   `n_channel_send`。
-//! - channel と文字装置：一回の送信が一つのメッセージ。メッセージが無ければ `n_channel_wait` で待つ。読む側の
-//!   場所より大きなメッセージ（受けずに大きさだけが返る）は丸ごと受けて残りを次の読みに回す。長さ 0 のメッセージは
-//!   何も運ばないので次を待つ。相手が閉じて残りも無ければ終わり（0）。添え物のハンドルは流れに要らないので閉じる。
+//! ハンドルの型（問い `"type"`）で読み書きを分ける（docs/nocturne-native-abi.md §3、§4）：
+//! - ファイル（`"file"`）：位置はこちらが持つ。追記のファイルへは `N_STORE_APPEND` で原子的に末尾へ書く。
+//! - チャンネル（`"channel"`）：一回の送信が `STD_STREAM_BYTES_SCHEMA` の `NFrame` 一つ。受信は
+//!   `n_channel_take` で受け、読み出しバッファに入りきらなかった残りは次の読みに回す。相手が閉じて残りも
+//!   無ければ終わり（0）。添え物のハンドルは閉じる。
+//! - 起動フレームに標準出力・標準エラーのハンドルが無い時は、OS の `"systemlog"` へ `n_log` で書く。
 
 use crate::io;
-use crate::os::nocturne::io::{BorrowedHandle, OwnedHandle, RawHandle};
+use crate::mem::size_of;
+use crate::os::nocturne::io::{BorrowedHandle, IntoRawHandle, OwnedHandle, RawHandle};
+use crate::ptr;
 use crate::sync::Mutex;
-use crate::sync::atomic::{AtomicU32, Ordering};
-use crate::sys::pal::{cvt, error_code, failed_with, handle, wait_handle};
+use crate::sync::atomic::{AtomicU8, Ordering};
+use crate::sys::pal::{
+    align_up_8, c_bytes, cvt, error_code, failed_with, handle_type_name, io_call, n_text,
+    startup_info, wait_handle,
+};
 
-/// 一回の送信の大きさの上限。受け手が読まない量が 1 MiB に達すると送信は待つ（§4）。
+/// 一回の送信の大きさの上限。
 const SEND_MAX: usize = 1 << 20;
+
+/// チャンネル上のバイト列フレームのスキーマ。
+const STD_STREAM_BYTES_SCHEMA: libc::n_schema =
+    libc::n_schema { lo: 0x7374645f73747265, hi: 0x616d5f6279746573 };
+
+#[repr(C)]
+struct StreamBytesHeader {
+    len: u64,
+}
 
 /// アプリの標準の流れの一つ。
 #[derive(Clone, Copy, Debug)]
@@ -28,30 +38,24 @@ pub enum Standard {
     Log,
 }
 
-/// 起動元が渡さなかった標準の流れの番号。ハンドルの番号は負でないので開いたハンドルではなく、
-/// `BorrowedHandle` が持てない -1 でもない。読み書きは無いハンドル（`N_ERR_NO_HANDLE`）として扱い、
-/// 起動に渡せば子のその流れも無い（負の値）。
-pub const ABSENT: RawHandle = RawHandle::MIN;
+/// 起動元が渡さなかった標準の流れの番号（開いたハンドルは正なので -1 は無効、かつ 0 ではない）。
+pub const ABSENT: RawHandle = -1;
 
-const DOCUMENT: u32 = libc::N_KIND_DOCUMENT.0;
-const CONSOLE: u32 = libc::N_KIND_CONSOLE.0;
-/// 種類を見ていない。
-const UNSEEN: u32 = 0;
-/// 無いハンドル。
-const MISSING: u32 = u32::MAX;
+const KIND_UNSEEN: u8 = 0;
+const KIND_FILE: u8 = 1;
+const KIND_CHANNEL: u8 = 2;
+const KIND_MISSING: u8 = 3;
 
 impl Standard {
     /// その流れのハンドル。渡されなかった流れは [`ABSENT`]。
     pub fn raw(self) -> RawHandle {
-        let mut h = handle(-1);
-        let r = unsafe {
-            match self {
-                Standard::Input => libc::n_input(&mut h),
-                Standard::Output => libc::n_output(&mut h),
-                Standard::Log => libc::n_log(&mut h),
-            }
+        let info = startup_info();
+        let h = match self {
+            Standard::Input => info.stdin,
+            Standard::Output => info.stdout,
+            Standard::Log => info.stderr,
         };
-        if r < 0 || h.handle < 0 { ABSENT } else { h.handle }
+        h.unwrap_or(ABSENT)
     }
 }
 
@@ -64,15 +68,15 @@ pub struct Stream {
     source: Source,
     /// 落とす時に閉じるか（標準の入出力は閉じない）。
     owned: bool,
-    /// 文書へ書く時に末尾へ足すか。
+    /// ファイルへ書く時に末尾へ足すか。
     append: bool,
-    /// [`UNSEEN`]、`N_KIND_*` の値、[`MISSING`] のどれか。
-    kind: AtomicU32,
+    /// `KIND_*` のどれか。
+    kind: AtomicU8,
     state: Mutex<State>,
 }
 
 struct State {
-    /// 文書の中の位置。
+    /// ファイルの中の位置。
     pos: u64,
     /// 読む側の場所に入らなかったメッセージの残り。
     carry: Vec<u8>,
@@ -80,7 +84,7 @@ struct State {
 }
 
 impl Stream {
-    /// 標準の流れ（閉じない）。出力と記録の文書へは末尾に足す。
+    /// 標準の流れ（閉じない）。出力と記録のファイルへは末尾に足す。
     pub const fn stdio(which: Standard) -> Stream {
         Stream::new(Source::Standard(which), false, !matches!(which, Standard::Input))
     }
@@ -90,18 +94,16 @@ impl Stream {
             source,
             owned,
             append,
-            kind: AtomicU32::new(UNSEEN),
+            kind: AtomicU8::new(KIND_UNSEEN),
             state: Mutex::new(State { pos: 0, carry: Vec::new(), carry_at: 0 }),
         }
     }
 
     /// 持っているハンドルの流れ。
     pub fn owned(handle: OwnedHandle) -> Stream {
-        use crate::os::nocturne::io::IntoRawHandle;
         Stream::new(Source::Handle(handle.into_raw_handle()), true, false)
     }
 
-    /// 流れのハンドル。標準の流れは起動元が名付けた番号で、アプリの寿命の間変わらない。
     fn handle(&self) -> RawHandle {
         match self.source {
             Source::Handle(h) => h,
@@ -113,13 +115,22 @@ impl Stream {
         self.handle()
     }
 
-    fn kind(&self) -> u32 {
+    fn kind(&self) -> u8 {
         let k = self.kind.load(Ordering::Relaxed);
-        if k != UNSEEN {
+        if k != KIND_UNSEEN {
             return k;
         }
-        let r = unsafe { libc::n_handle_kind(handle(self.handle())) };
-        let k = if r <= 0 { MISSING } else { r as u32 };
+        let h = self.handle();
+        let k = if h <= 0 {
+            KIND_MISSING
+        } else {
+            match handle_type_name(h) {
+                Ok(ref ty) if ty.as_slice() == c_bytes(libc::N_TYPE_FILE) => KIND_FILE,
+                Ok(ref ty) if ty.as_slice() == c_bytes(libc::N_TYPE_CHANNEL) => KIND_CHANNEL,
+                Ok(_) => KIND_CHANNEL,
+                Err(_) => KIND_MISSING,
+            }
+        };
         self.kind.store(k, Ordering::Relaxed);
         k
     }
@@ -128,27 +139,52 @@ impl Stream {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn channel(&self) -> libc::n_channel {
-        libc::n_channel { handle: self.handle() }
-    }
-
-    /// 次のメッセージを、容量 `cap` の `data` へ受ける（`n_channel_receive`）。添え物は閉じる。
-    fn receive(&self, data: *mut u8, cap: usize, options: libc::n_channel_receive_options) -> libc::n_result {
-        let mut attached = handle(-1);
-        let r = unsafe { libc::n_channel_receive(self.channel(), data, cap, &mut attached, options) };
-        if attached.handle >= 0 {
-            unsafe { libc::n_handle_close(attached) };
-        }
-        r
-    }
-
-    /// メッセージが来るか相手が閉じるまで待つ。閉じていれば false。
-    fn wait_message(&self) -> io::Result<bool> {
-        let r = unsafe { libc::n_channel_wait(self.channel(), libc::N_CLOCK_NEVER) };
+    /// 次のメッセージを丸ごと受ける。待たないなら無い時は `N_ERR_NOT_READY`、閉じて残りも無ければ `Ok(None)`。
+    fn receive_whole(&self, wait: bool) -> io::Result<Option<Vec<u8>>> {
+        let h = self.handle();
+        let mut buf: *mut libc::n_frame = ptr::null_mut();
+        let mut cap: u64 = 0;
+        let r = unsafe { libc::n_channel_take(h, wait, ptr::null_mut(), &mut buf, &mut cap) };
         if failed_with(r, libc::N_ERR_CLOSED) {
-            return Ok(false);
+            if !buf.is_null() {
+                unsafe { libc::n_free(buf.cast()) };
+            }
+            return Ok(None);
         }
-        cvt(r).map(|_| true)
+        if r < 0 {
+            if !buf.is_null() {
+                unsafe { libc::n_free(buf.cast()) };
+            }
+            return Err(crate::sys::pal::error(r));
+        }
+        let bytes = r as u64;
+        let out = if !buf.is_null() && unsafe { libc::n_frame_fits(buf, bytes) } {
+            let payload = unsafe { libc::n_frame_payload(buf).cast::<u8>() };
+            let payload_len = unsafe { (*buf).payload_bytes } as usize;
+            if unsafe { libc::n_frame_is(buf, STD_STREAM_BYTES_SCHEMA) }
+                && payload_len >= size_of::<StreamBytesHeader>()
+            {
+                let hdr = unsafe { &*payload.cast::<StreamBytesHeader>() };
+                let avail = payload_len - size_of::<StreamBytesHeader>();
+                let len = (hdr.len as usize).min(avail);
+                let data = unsafe {
+                    crate::slice::from_raw_parts(payload.add(size_of::<StreamBytesHeader>()), len)
+                };
+                data.to_vec()
+            } else {
+                let data = unsafe { crate::slice::from_raw_parts(payload, payload_len) };
+                data.to_vec()
+            }
+        } else {
+            Vec::new()
+        };
+        if !buf.is_null() {
+            unsafe {
+                libc::n_frame_close(buf, bytes);
+                libc::n_free(buf.cast());
+            }
+        }
+        Ok(Some(out))
     }
 
     pub fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
@@ -157,95 +193,44 @@ impl Stream {
         }
         let mut st = self.lock();
         match self.kind() {
-            DOCUMENT => {
-                let document = libc::n_document { handle: self.handle() };
-                let n = cvt(unsafe { libc::n_document_read_at(document, st.pos, buf.as_mut_ptr(), buf.len()) })?;
+            KIND_FILE => {
+                let (n, _) = io_call(
+                    libc::N_STORE_READ,
+                    self.handle(),
+                    [st.pos, buf.as_mut_ptr() as u64, buf.len() as u64, 0],
+                )?;
                 st.pos += n;
                 Ok(n as usize)
             }
-            CONSOLE => loop {
-                let console = libc::n_console { handle: self.handle() };
-                let r = unsafe { libc::n_console_receive(console, buf.as_mut_ptr(), buf.len()) };
-                if failed_with(r, libc::N_ERR_CLOSED) {
-                    return Ok(0);
-                }
-                if failed_with(r, libc::N_ERR_NOT_READY) {
-                    wait_handle(
-                        self.handle(),
-                        libc::N_EVENT_RECEIVABLE | libc::N_EVENT_CLOSED,
-                        libc::N_CLOCK_NEVER,
-                    )?;
-                    continue;
-                }
-                return Ok(cvt(r)? as usize);
-            },
-            MISSING => Ok(0),
+            KIND_MISSING => Ok(0),
             _ => {
                 if st.carry_at < st.carry.len() {
                     return Ok(take_carry(&mut st, buf));
                 }
                 loop {
-                    let r = self.receive(buf.as_mut_ptr(), buf.len(), libc::n_channel_receive_options(0));
-                    if failed_with(r, libc::N_ERR_CLOSED) {
+                    let Some(msg) = self.receive_whole(true)? else {
                         return Ok(0);
-                    }
-                    if failed_with(r, libc::N_ERR_NOT_READY) {
-                        if !self.wait_message()? {
-                            return Ok(0);
-                        }
+                    };
+                    if msg.is_empty() {
                         continue;
                     }
-                    let n = cvt(r)? as usize;
-                    if n > buf.len() {
-                        // 受けずに大きさだけが返った：丸ごと受けて残りを次の読みに回す。
-                        st.carry = self.receive_whole(true)?.unwrap_or_default();
-                        st.carry_at = 0;
-                        return Ok(take_carry(&mut st, buf));
+                    if msg.len() <= buf.len() {
+                        buf[..msg.len()].copy_from_slice(&msg);
+                        return Ok(msg.len());
                     }
-                    // 長さ 0 のメッセージは何も運ばない：次を待つ。
-                    if n != 0 {
-                        return Ok(n);
-                    }
+                    st.carry = msg;
+                    st.carry_at = 0;
+                    return Ok(take_carry(&mut st, buf));
                 }
             }
         }
     }
 
-    /// 次のメッセージを丸ごと。待たないなら、無い時は None ではなく `N_ERR_NOT_READY`。閉じて残りも無ければ None。
-    fn receive_whole(&self, wait: bool) -> io::Result<Option<Vec<u8>>> {
-        loop {
-            let size = self.receive(crate::ptr::NonNull::dangling().as_ptr(), 0, libc::N_CHANNEL_RECEIVE_OPTIONS_PEEK);
-            if failed_with(size, libc::N_ERR_CLOSED) {
-                return Ok(None);
-            }
-            if wait && failed_with(size, libc::N_ERR_NOT_READY) {
-                if !self.wait_message()? {
-                    return Ok(None);
-                }
-                continue;
-            }
-            let size = cvt(size)? as usize;
-            let mut whole = vec![0u8; size];
-            let r = self.receive(whole.as_mut_ptr(), size, libc::n_channel_receive_options(0));
-            if failed_with(r, libc::N_ERR_NOT_READY) {
-                // 測った後に別の読み手が先に取った。
-                continue;
-            }
-            let n = cvt(r)? as usize;
-            // 測った後に別の読み手が先に取り、次のメッセージの方が大きい：測り直す。
-            if n > size {
-                continue;
-            }
-            whole.truncate(n);
-            return Ok(Some(whole));
-        }
-    }
-
-    /// 終わりまで読む。channel はメッセージを丸ごと `buf` に足す。
+    /// 終わりまで読む。
     pub fn read_to_end(&self, buf: &mut Vec<u8>) -> io::Result<usize> {
         let start = buf.len();
         match self.kind() {
-            DOCUMENT | CONSOLE | MISSING => {
+            KIND_FILE | KIND_MISSING => {
                 let mut chunk = [0u8; 8192];
                 loop {
                     let n = self.read(&mut chunk)?;
@@ -289,37 +274,67 @@ impl Stream {
             return Ok(0);
         }
         match self.kind() {
-            DOCUMENT => {
-                let document = libc::n_document { handle: self.handle() };
+            KIND_FILE => {
                 let mut st = self.lock();
                 if self.append {
-                    // 排他が、同じ文書へ足すほかのアプリと同じ末尾に書くのを防ぐ。
-                    let claimed = unsafe {
-                        libc::n_document_claim(document, 0, libc::N_DOCUMENT_WHOLE, libc::n_document_claim_kind::EXCLUSIVE, 1)
-                    } >= 0;
-                    let result = (|| {
-                        let mut end = 0u64;
-                        cvt(unsafe { libc::n_document_size(document, &mut end) })?;
-                        cvt(unsafe { libc::n_document_write_at(document, end, buf.as_ptr(), buf.len()) })
-                            .map(|n| (end, n))
-                    })();
-                    if claimed {
-                        unsafe { libc::n_document_release(document, 0, libc::N_DOCUMENT_WHOLE) };
-                    }
-                    let (end, n) = result?;
-                    st.pos = end + n;
-                    Ok(n as usize)
+                    let (written_at, _) = io_call(
+                        libc::N_STORE_APPEND,
+                        self.handle(),
+                        [buf.as_ptr() as u64, buf.len() as u64, 0, 0],
+                    )?;
+                    st.pos = written_at + buf.len() as u64;
+                    Ok(buf.len())
                 } else {
-                    let n = cvt(unsafe { libc::n_document_write_at(document, st.pos, buf.as_ptr(), buf.len()) })?;
+                    let (n, _) = io_call(
+                        libc::N_STORE_WRITE,
+                        self.handle(),
+                        [st.pos, buf.as_ptr() as u64, buf.len() as u64, 0],
+                    )?;
                     st.pos += n;
                     Ok(n as usize)
                 }
             }
-            MISSING => Err(error_code(libc::N_ERR_NO_HANDLE)),
+            KIND_MISSING => match self.source {
+                Source::Standard(Standard::Output | Standard::Log) => {
+                    // 標準出力・エラーにハンドルが無い時は OS の systemlog へ書く。
+                    let _ = unsafe { libc::n_log(n_text(buf)) };
+                    Ok(buf.len())
+                }
+                _ => Err(error_code(libc::N_ERR_NO_HANDLE)),
+            },
             _ => {
                 let piece = &buf[..buf.len().min(SEND_MAX)];
-                cvt(unsafe { libc::n_channel_send(self.channel(), piece.as_ptr(), piece.len(), handle(-1)) })?;
-                Ok(piece.len())
+                let head_len = size_of::<libc::n_frame>();
+                let hdr_len = size_of::<StreamBytesHeader>();
+                let payload_len = align_up_8(hdr_len + piece.len());
+                let total_len = head_len + payload_len;
+                let mut words = vec![0u64; total_len / size_of::<u64>()];
+                let raw = words.as_mut_ptr().cast::<u8>();
+                unsafe {
+                    ptr::write(
+                        raw.cast::<libc::n_frame>(),
+                        libc::n_frame_head(STD_STREAM_BYTES_SCHEMA, payload_len as u64, 0),
+                    );
+                    ptr::write(
+                        raw.add(head_len).cast::<StreamBytesHeader>(),
+                        StreamBytesHeader { len: piece.len() as u64 },
+                    );
+                    ptr::copy_nonoverlapping(piece.as_ptr(), raw.add(head_len + hdr_len), piece.len());
+                }
+                let h = self.handle();
+                loop {
+                    let r = unsafe { libc::n_channel_send(h, raw.cast::<libc::n_frame>(), total_len as u64) };
+                    if failed_with(r, libc::N_ERR_NO_MEMORY) {
+                        wait_handle(
+                            h,
+                            libc::N_CHANNEL_SENDABLE | libc::N_EVENT_CLOSED,
+                            libc::N_CLOCK_NEVER,
+                        )?;
+                        continue;
+                    }
+                    cvt(r)?;
+                    return Ok(piece.len());
+                }
             }
         }
     }
@@ -338,7 +353,7 @@ fn take_carry(st: &mut State, buf: &mut [u8]) -> usize {
 
 impl Stream {
     pub fn as_handle(&self) -> BorrowedHandle<'_> {
-        // SAFETY: 持つハンドルは self の間、標準の入出力はアプリの寿命の間ある。
+        // SAFETY: 持つハンドルは self の間、標準の入出力はプロセスの寿命の間ある（ABSENT = -1 は 0 でない）。
         unsafe { BorrowedHandle::borrow_raw(self.handle()) }
     }
 }
@@ -346,7 +361,10 @@ impl Stream {
 impl Drop for Stream {
     fn drop(&mut self) {
         if self.owned {
-            unsafe { libc::n_handle_close(handle(self.handle())) };
+            let h = self.handle();
+            if h > 0 {
+                unsafe { libc::n_handle_close(h) };
+            }
         }
     }
 }

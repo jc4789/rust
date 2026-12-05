@@ -410,6 +410,7 @@ impl CString {
         // information about the size of the allocation is correct on Rust's
         // side.
         unsafe {
+            #[cfg_attr(all(target_os = "nocturne", target_thread_local), link(name = "c"))]
             unsafe extern "C" {
                 /// Provided by libc or compiler_builtins.
                 fn strlen(s: *const c_char) -> usize;

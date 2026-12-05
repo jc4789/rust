@@ -1,45 +1,28 @@
 //! Nocturne の環境変数。
 //!
-//! 環境は起動元が渡す `"名前=値"` の列（`struct n_launch` の `environment`。中核のライブラリーの
-//! `n_environment_count`・`n_environment`）。std は初めて使う時にそれを自分の表へ読み、`set_var`・`remove_var` はその表を
-//! 変える。std が起こす子（`Command`）はこの表を受ける。同じプログラムの C のコードは `getenv` で起動時の
-//! 列を読み、std の変更は見ない。
-
-use core::slice::memchr;
+//! 起動フレーム（`STD_LAUNCH_SCHEMA`）から渡された `"名前=値"` の列を初回アクセス時に表へ読み込み、
+//! `set_var`・`remove_var` はその表を変える。std が起こす子（`Command`）はこの表を起動フレームで受ける。
 
 pub use super::common::Env;
 use crate::ffi::{OsStr, OsString};
 use crate::io;
 use crate::sync::Mutex;
+use crate::sys::pal::startup_info;
 
 static ENV: Mutex<Option<Vec<(OsString, OsString)>>> = Mutex::new(None);
 
-fn parse(input: &[u8]) -> Option<(OsString, OsString)> {
-    // 名前と値は '=' で分かれる。名前は空でないので、先頭の '=' は名前に入る。
-    if input.is_empty() {
-        return None;
-    }
-    let pos = memchr::memchr(b'=', &input[1..]).map(|p| p + 1)?;
-    // SAFETY: 環境の文字列は OsString の符号のバイトと同じ、ただのバイト。
-    unsafe {
-        Some((
-            OsString::from_encoded_bytes_unchecked(input[..pos].to_vec()),
-            OsString::from_encoded_bytes_unchecked(input[pos + 1..].to_vec()),
-        ))
-    }
-}
-
 fn load() -> Vec<(OsString, OsString)> {
-    let count = unsafe { libc::n_environment_count() };
-    let mut vars = Vec::with_capacity(count);
-    for i in 0..count {
-        // 起動の欄は消えないので、数より前の番号は読める。
-        let Ok(item) = crate::sys::pal::text(&mut |p, cap| unsafe { libc::n_environment(i, p, cap) }) else { break };
-        if let Some(kv) = parse(&item) {
-            vars.push(kv);
-        }
-    }
-    vars
+    startup_info()
+        .env
+        .iter()
+        .map(|(k, v)| unsafe {
+            // SAFETY: 環境の文字列は UTF-8 バイト列で OsString の符号と同じ。
+            (
+                OsString::from_encoded_bytes_unchecked(k.clone()),
+                OsString::from_encoded_bytes_unchecked(v.clone()),
+            )
+        })
+        .collect()
 }
 
 fn with_env<T>(f: impl FnOnce(&mut Vec<(OsString, OsString)>) -> T) -> T {

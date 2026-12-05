@@ -771,6 +771,7 @@ const unsafe fn strlen(ptr: *const c_char) -> UsizeNoHighBitMinusOne {
 
             UsizeNoHighBitMinusOne::new(len).unwrap()
         } else {
+            #[cfg_attr(all(target_os = "nocturne", target_thread_local), link(name = "c"))]
             unsafe extern "C" {
                 /// Provided by libc or compiler_builtins.
                 fn strlen(s: *const c_char) -> usize;

@@ -1,21 +1,27 @@
-//! アプリの起動（docs/nocturne-native-abi.md §5）：`n_app_launch` と `struct n_launch`。
+//! プロセスの起動（docs/nocturne-native-abi.md §5）：`n_process_launch` と `struct n_launch`。
 //!
-//! fork と exec は無い。子は引数の列、環境の列、入力・出力・記録の流れ、引き渡すハンドルの表、
-//! 今のフォルダー、端末へつながる流れを型のある欄で受ける。管は channel の対（`sys::pipe`）。終わりは
-//! アプリのハンドルで待つ（`n_app_result`）。
+//! fork と exec は無い。子は `STD_LAUNCH_SCHEMA` の起動 `NFrame` と添付ハンドルで引数、環境、作業
+//! ディレクトリー、標準の入出力、引き渡すハンドルを受ける。管はチャンネルの対（`sys::pipe`）。終わりは
+//! プロセスのハンドルを見張り（`N_PROCESS_ENDED`）、問い `"end"`（`N_PROCESS_END_SCHEMA`）で読む。
 
 use super::env::{CommandEnv, CommandEnvs, CommandResolvedEnvs};
 pub use crate::ffi::OsString as EnvKey;
 use crate::ffi::{OsStr, OsString};
+use crate::mem::size_of;
 use crate::num::NonZero;
-use crate::os::nocturne::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle, RawHandle};
+use crate::os::nocturne::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle, RawHandle};
 use crate::os::nocturne::process::{AppEnd, AppPlace, AppRegion, AppResource, AppStopReason};
 use crate::path::Path;
 use crate::process::StdioPipes;
+use crate::ptr;
 use crate::sync::Arc;
 use crate::sys::fs::File;
 use crate::sys::pal::stream::{Standard, Stream};
-use crate::sys::pal::{cvt, error, failed_with, handle, text, with_complete_path};
+use crate::sys::pal::{
+    STD_LAUNCH_SCHEMA, StdLaunchPayload, align_up_8, c_bytes, complete_path, create_cq, cvt,
+    cwd_bytes, error_code, failed_with, handle_type_name, n_text, open_store, query_frame,
+    resolve_parent, startup,
+};
 use crate::sys::pipe::{Pipe, pipe};
 use crate::{fmt, io};
 
@@ -29,20 +35,20 @@ pub struct Command {
     stdin: Option<Stdio>,
     stdout: Option<Stdio>,
     stderr: Option<Stdio>,
-    /// 表の 0 から上へ渡すハンドル（子の番号、このアプリの番号）。
+    /// 子の番号（0 から上）と、このプロセスのハンドル。
     passed: Vec<(u32, RawHandle)>,
 }
 
 pub enum Stdio {
-    /// このアプリの同じ標準の流れ。
+    /// このプロセスの同じ標準の流れ。
     Inherit,
-    /// 流れを渡さない：子のその流れは無い（読めば終わり、書けば失敗する）。
+    /// 流れを渡さない：子のその流れは無い。
     Null,
-    /// 新しい管。このアプリの側は `StdioPipes` に入る。
+    /// 新しい管。このプロセスの側は `StdioPipes` に入る。
     MakePipe,
-    /// このアプリの標準の出力か記録。
+    /// このプロセスの標準の出力か記録。
     ParentStdio(Standard),
-    /// 呼ぶ側が渡す文書。
+    /// 呼ぶ側が渡すファイル。
     File(File),
     /// 呼ぶ側が渡す管の端。
     Pipe(Arc<Stream>),
@@ -86,7 +92,7 @@ impl Command {
         self.stderr = Some(stderr);
     }
 
-    /// `CommandExt::pass_handle`：子の番号 `number` に、このアプリのハンドル `handle` を渡す。
+    /// `CommandExt::pass_handle`：子の番号 `number` に、このプロセスのハンドル `handle` を渡す。
     pub fn pass_handle(&mut self, number: u32, handle: RawHandle) {
         self.passed.retain(|&(n, _)| n != number);
         self.passed.push((number, handle));
@@ -125,22 +131,28 @@ impl Command {
         self.cwd.as_ref().map(|cs| Path::new(cs))
     }
 
-    /// プログラムの完全なパス：名だけなら `n_find_program`（パッケージが宣言するコマンドの名前）、ほかは
-    /// 今のフォルダーで完全にする。
-    fn program_path(&self) -> io::Result<Vec<u8>> {
-        let name = self.program.as_encoded_bytes();
-        text(&mut |p, cap| unsafe { libc::n_find_program(name.as_ptr(), name.len(), p, cap) }).map_err(|e| {
-            if e.raw_os_error() == Some(libc::N_ERR_NOT_FOUND as i32) {
-                io::const_error!(io::ErrorKind::NotFound, "program not found")
-            } else {
-                e
+    /// 起動するプログラムのノードハンドルと（入口ファイル指定なら）イメージ名を解決する。
+    fn resolve_program(&self) -> io::Result<(OwnedHandle, Vec<u8>)> {
+        let full = complete_path(Path::new(&self.program))?;
+        // まずノードとして起動権利付きで開くことを試みる。
+        if let Ok(h) = open_store(&full, libc::N_STORE_ACCESS_LAUNCH, 0, None) {
+            if let Ok(ty) = handle_type_name(h.as_raw_handle()) {
+                if ty.as_slice() != c_bytes(libc::N_TYPE_FILE) {
+                    return Ok((h, Vec::new()));
+                }
             }
-        })
+        }
+        // ファイルパス（例：`C:\Programs\Foo\foo.NOS`）なら親ノードを LAUNCH 権利で開き、ファイル名を image に渡す。
+        let (parent_full_node, image_name) = resolve_parent(&full, false)?;
+        let parent_path = crate::sys::pal::handle_path(parent_full_node.as_raw_handle())?;
+        drop(parent_full_node);
+        let program_node = open_store(&parent_path, libc::N_STORE_ACCESS_LAUNCH, 0, None)?;
+        Ok((program_node, image_name))
     }
 
     pub fn spawn(&mut self, default: Stdio, needs_stdin: bool) -> io::Result<(Process, StdioPipes)> {
-        let path = self.program_path()?;
-        // 引数と環境は、各項の後ろに 0 の byte を置いて並べた文。
+        let (program_node, image_name) = self.resolve_program()?;
+
         let mut arguments = Vec::new();
         for a in &self.args {
             push_item(&mut arguments, a.as_encoded_bytes())?;
@@ -153,8 +165,8 @@ impl Command {
             push_item(&mut environment, &kv)?;
         }
         let folder = match &self.cwd {
-            Some(dir) => with_complete_path(Path::new(dir), &|full| Ok(full.to_vec()))?,
-            None => Vec::new(),
+            Some(dir) => complete_path(Path::new(dir))?,
+            None => cwd_bytes().unwrap_or_default(),
         };
 
         let stdin = self.stdin.as_ref().unwrap_or(if needs_stdin { &default } else { &Stdio::Null });
@@ -165,42 +177,106 @@ impl Command {
         let (h1, k1) = stdout.child_end(Standard::Output, &mut |p| ours.stdout = Some(p))?;
         let (h2, k2) = stderr.child_end(Standard::Log, &mut |p| ours.stderr = Some(p))?;
 
-        let count = self.passed.iter().map(|&(n, _)| n as usize + 1).max().unwrap_or(0);
-        let mut handles = vec![handle(-1); count];
-        for &(n, h) in &self.passed {
-            handles[n as usize] = handle(h);
+        // 添付ハンドル配列を組み立てる（1-based 番号でフレーム内から参照）。
+        let mut attached: Vec<libc::n_handle> = Vec::new();
+        let mut push_handle = |h: RawHandle| -> u64 {
+            if h > 0 {
+                attached.push(h);
+                attached.len() as u64
+            } else {
+                0
+            }
+        };
+        let stdin_idx = push_handle(h0);
+        let stdout_idx = push_handle(h1);
+        let stderr_idx = push_handle(h2);
+        let mut passed_pairs: Vec<[u64; 2]> = Vec::with_capacity(self.passed.len());
+        for &(num, h) in &self.passed {
+            let idx = push_handle(h);
+            if idx != 0 {
+                passed_pairs.push([num as u64, idx]);
+            }
         }
 
-        let (input, output, log) = (handle(h0), handle(h1), handle(h2));
+        // `STD_LAUNCH_SCHEMA` の起動 NFrame を組む。
+        let head_len = size_of::<libc::n_frame>();
+        let fixed_len = size_of::<StdLaunchPayload>();
+        let args_at = head_len + fixed_len;
+        let env_at = args_at + align_up_8(arguments.len());
+        let cwd_at = env_at + align_up_8(environment.len());
+        let passed_bytes = passed_pairs.len() * size_of::<[u64; 2]>();
+        let passed_at = cwd_at + align_up_8(folder.len());
+        let total_len = passed_at + align_up_8(passed_bytes);
+        let payload_len = total_len - head_len;
+
+        let mut words = vec![0u64; total_len / size_of::<u64>()];
+        let raw = words.as_mut_ptr().cast::<u8>();
+        unsafe {
+            ptr::write(
+                raw.cast::<libc::n_frame>(),
+                libc::n_frame_head(STD_LAUNCH_SCHEMA, payload_len as u64, 0),
+            );
+            ptr::write(
+                raw.add(head_len).cast::<StdLaunchPayload>(),
+                StdLaunchPayload {
+                    args: libc::n_frame_slice {
+                        at: if arguments.is_empty() { 0 } else { args_at as u64 },
+                        count: arguments.len() as u64,
+                    },
+                    env: libc::n_frame_slice {
+                        at: if environment.is_empty() { 0 } else { env_at as u64 },
+                        count: environment.len() as u64,
+                    },
+                    cwd: libc::n_frame_slice {
+                        at: if folder.is_empty() { 0 } else { cwd_at as u64 },
+                        count: folder.len() as u64,
+                    },
+                    stdin_idx,
+                    stdout_idx,
+                    stderr_idx,
+                    passed: libc::n_frame_slice {
+                        at: if passed_pairs.is_empty() { 0 } else { passed_at as u64 },
+                        count: passed_pairs.len() as u64,
+                    },
+                },
+            );
+            if !arguments.is_empty() {
+                ptr::copy_nonoverlapping(arguments.as_ptr(), raw.add(args_at), arguments.len());
+            }
+            if !environment.is_empty() {
+                ptr::copy_nonoverlapping(environment.as_ptr(), raw.add(env_at), environment.len());
+            }
+            if !folder.is_empty() {
+                ptr::copy_nonoverlapping(folder.as_ptr(), raw.add(cwd_at), folder.len());
+            }
+            if !passed_pairs.is_empty() {
+                ptr::copy_nonoverlapping(
+                    passed_pairs.as_ptr().cast::<u8>(),
+                    raw.add(passed_at),
+                    passed_bytes,
+                );
+            }
+        }
+
         let launch = libc::n_launch {
-            arguments: arguments.as_ptr(),
-            arguments_bytes: arguments.len() as u64,
-            environment: environment.as_ptr(),
-            environment_bytes: environment.len() as u64,
-            handles: handles.as_ptr(),
-            handles_count: handles.len() as u64,
-            folder: folder.as_ptr(),
-            folder_bytes: folder.len() as u64,
-            input,
-            output,
-            log,
-            interrupts: handle(-1),
-            identity_grant: handle(-1),
-            table: handle(-1),
-            // 子のどの流れが端末へつながるか（このアプリの端末の流れを渡したもの）。
-            terminal: unsafe { libc::n_launch_terminal(input, output, log) },
-            // 実行できる記憶を新しく作る権利を持てば、子にも渡す：cargo run、ビルドスクリプト、rustc が組んだプログラムは
-            // 登録されていない文書のイメージで、起動にこの権利が要る。
-            options: libc::N_LAUNCH_OPTIONS_EXECUTE,
-            ..Default::default()
+            bytes: size_of::<libc::n_launch>() as u64,
+            program: program_node.as_raw_handle(),
+            job: startup().job,
+            frame: raw.cast::<libc::n_frame>(),
+            frame_bytes: total_len as u64,
+            handles: if attached.is_empty() { ptr::null() } else { attached.as_ptr() },
+            handle_count: attached.len() as u64,
+            failure: ptr::null_mut(),
+            failure_bytes: 0,
+            image: n_text(&image_name),
         };
-        let mut app = libc::n_app { handle: -1 };
-        let r = unsafe { libc::n_app_launch(path.as_ptr(), path.len(), &launch, &mut app) };
+        let mut child: libc::n_handle = 0;
+        let r = unsafe { libc::n_process_launch(&launch, &mut child) };
         // 子は自分の参照を持つ：新しい管の子の端はここで閉じる。
         drop((k0, k1, k2));
         cvt(r)?;
-        // SAFETY: n_app_launch が開いたアプリのハンドルで、ほかに持ち主は無い。
-        let handle = unsafe { OwnedHandle::from_raw_handle(app.handle) };
+        // SAFETY: n_process_launch が開いたプロセスのハンドルで、ほかに持ち主は無い。
+        let handle = unsafe { OwnedHandle::from_raw_handle(child) };
         Ok((Process { handle, status: None }, ours))
     }
 }
@@ -216,12 +292,12 @@ fn push_item(list: &mut Vec<u8>, item: &[u8]) -> io::Result<()> {
 }
 
 impl Stdio {
-    /// 子の標準の流れ `which` に渡すハンドル（負の値：無し）。新しい管はこのアプリの端を `ours` へ
-    /// 渡し、子の端を返す（起動まで開いておき、起動の後に閉じる）。文書と管の端は `Command` が持ち続ける。
+    /// 子の標準の流れ `which` に渡すハンドル（0 以下：無し）。新しい管はこのプロセスの端を `ours` へ
+    /// 渡し、子の端を返す（起動まで開いておき、起動の後に閉じる）。
     fn child_end(&self, which: Standard, ours: &mut dyn FnMut(Pipe)) -> io::Result<(RawHandle, Option<Pipe>)> {
         Ok(match self {
             Stdio::Inherit => (which.raw(), None),
-            Stdio::Null => (-1, None),
+            Stdio::Null => (0, None),
             Stdio::ParentStdio(parent) => (parent.raw(), None),
             Stdio::MakePipe => {
                 let (mine, theirs) = pipe()?;
@@ -331,7 +407,7 @@ impl fmt::Debug for Command {
     }
 }
 
-/// アプリの終わり方（`n_app_result` の `struct n_app_end`）。成功は自分で code 0 で終わった時だけ。
+/// プロセスの終わり方（`struct n_process_end`）。成功は自分で code 0 で終わった時だけ。
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
 pub struct ExitStatus(AppEnd);
 
@@ -355,10 +431,10 @@ impl ExitStatus {
         if self.0 == AppEnd::Exited(0) { Ok(()) } else { Err(ExitStatusError(self.0)) }
     }
 
-    /// 自分で終わった時の code。落ちた、打ち切った、止められたアプリは code を持たない。
+    /// 自分で終わった時の code。落ちた、打ち切った、止められたプロセスは code を持たない。
     pub fn code(&self) -> Option<i32> {
         match self.0 {
-            AppEnd::Exited(code) => Some(code),
+            AppEnd::Exited(code) => Some(code as i32),
             _ => None,
         }
     }
@@ -383,62 +459,50 @@ impl Into<ExitStatus> for ExitStatusError {
 impl ExitStatusError {
     pub fn code(self) -> Option<NonZero<i32>> {
         match self.0 {
-            AppEnd::Exited(code) => NonZero::new(code),
+            AppEnd::Exited(code) => NonZero::new(code as i32),
             _ => None,
         }
     }
 }
 
-/// `n_app_result` が書いた終わり方を読む。カーネルと中核のライブラリーは起動の時に合わせてあるので、知らない値は
-/// カーネルの誤りで、待ちの誤りとして返す。
-fn read_end(end: &libc::n_app_end) -> io::Result<AppEnd> {
-    let unknown = || io::const_error!(io::ErrorKind::InvalidData, "n_app_result wrote an unknown end");
-    let place = |at: &libc::n_app_place| AppPlace { thread: at.thread, instruction: at.address, cpu: at.cpu };
-    let u = &end.how;
-    // SAFETY: kind が、カーネルが union のどの欄を書いたかを言う。
-    Ok(unsafe {
-        match end.kind {
-            libc::n_app_end_kind::EXITED => AppEnd::Exited(u.exited.code),
-            libc::n_app_end_kind::ABORTED => AppEnd::Aborted { thread: u.aborted.thread, from: u.aborted.from },
-            libc::n_app_end_kind::FAULT => AppEnd::Fault {
-                at: place(&u.fault.at),
-                address: u.fault.address,
-                error: u.fault.error,
-                vector: u.fault.vector,
-            },
-            libc::n_app_end_kind::RESOURCE => AppEnd::Resource {
-                at: place(&u.resource.at),
-                address: u.resource.address,
-                resource: match u.resource.resource {
-                    libc::n_app_resource::STACK => AppResource::Stack,
-                    libc::n_app_resource::MEMORY => AppResource::Memory(match u.resource.region {
-                        libc::n_app_region::UNKNOWN => AppRegion::Unknown,
-                        libc::n_app_region::IMAGE => AppRegion::Image,
-                        libc::n_app_region::STACK => AppRegion::Stack,
-                        libc::n_app_region::SHARED => AppRegion::Shared,
-                        libc::n_app_region::RESERVATION => AppRegion::Reserved,
-                        _ => return Err(unknown()),
-                    }),
-                    _ => return Err(unknown()),
-                },
-            },
-            libc::n_app_end_kind::FOREIGN_CALL => {
-                AppEnd::ForeignCall { at: place(&u.foreign_call.at), call: u.foreign_call.call }
-            }
-            libc::n_app_end_kind::STOPPED => AppEnd::Stopped {
-                reason: match u.stopped.reason {
-                    libc::n_app_stop_reason::ASKED => AppStopReason::Asked,
-                    libc::n_app_stop_reason::SESSION => AppStopReason::Session,
-                    libc::n_app_stop_reason::POWER => AppStopReason::Power,
-                    _ => return Err(unknown()),
-                },
-                by_app: u.stopped.by_app,
-                by_program: u.stopped.by_program,
-                asked_app: u.stopped.asked_app,
-            },
-            _ => return Err(unknown()),
+fn read_end(end: &libc::n_process_end) -> io::Result<AppEnd> {
+    let unknown = || io::const_error!(io::ErrorKind::InvalidData, "process end query returned unknown kind");
+    let place = AppPlace { thread: end.thread, instruction: end.pc, cpu: end.cpu };
+    match end.kind {
+        libc::N_PROCESS_EXITED => Ok(AppEnd::Exited(end.code)),
+        libc::N_PROCESS_ABORTED => Ok(AppEnd::Aborted { thread: end.thread, from: end.address }),
+        libc::N_PROCESS_FAULTED => Ok(AppEnd::Fault {
+            at: place,
+            address: end.address,
+            error: end.error,
+            vector: end.exception,
+        }),
+        libc::N_PROCESS_EXHAUSTED => {
+            let resource = match end.resource {
+                libc::N_RESOURCE_STACK => AppResource::Stack,
+                libc::N_RESOURCE_MEMORY => AppResource::Memory(match end.region {
+                    libc::N_REGION_IMAGE => AppRegion::Image,
+                    libc::N_REGION_STACK => AppRegion::Stack,
+                    libc::N_REGION_SECTION => AppRegion::Section,
+                    libc::N_REGION_RESERVED => AppRegion::Reserved,
+                    _ => AppRegion::Unknown,
+                }),
+                _ => return Err(unknown()),
+            };
+            Ok(AppEnd::Resource { at: place, address: end.address, resource })
         }
-    })
+        libc::N_PROCESS_FOREIGN_CALL => Ok(AppEnd::ForeignCall { at: place, call: end.call }),
+        libc::N_PROCESS_STOPPED => {
+            let reason = match end.stop {
+                libc::N_STOP_TERMINATED => AppStopReason::Terminated,
+                libc::N_STOP_JOB => AppStopReason::Job,
+                libc::N_STOP_POWER => AppStopReason::Power,
+                _ => return Err(unknown()),
+            };
+            Ok(AppEnd::Stopped { reason, by_volume: end.by_volume, by_node: end.by_node })
+        }
+        _ => Err(unknown()),
+    }
 }
 
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
@@ -459,6 +523,20 @@ impl From<u8> for ExitCode {
     }
 }
 
+fn process_number(handle: libc::n_handle) -> u32 {
+    let Ok((buf, _got)) =
+        query_frame(handle, c_bytes(libc::N_PROCESS_QUERY_INFO), libc::N_PROCESS_INFO_SCHEMA)
+    else {
+        return 0;
+    };
+    let frame = buf.as_ptr().cast::<libc::n_frame>();
+    if unsafe { (*frame).payload_bytes } < size_of::<libc::n_process_info>() as u64 {
+        return 0;
+    }
+    let info = unsafe { &*libc::n_frame_payload(frame).cast::<libc::n_process_info>() };
+    info.number as u32
+}
+
 pub struct Process {
     handle: OwnedHandle,
     /// 一度読んだ終わり方（記録はハンドルが閉じるまで残るが、読み直さない）。
@@ -467,57 +545,72 @@ pub struct Process {
 
 impl Process {
     pub fn as_handle(&self) -> BorrowedHandle<'_> {
-        use crate::os::nocturne::io::AsHandle;
         self.handle.as_handle()
     }
 
-    fn app(&self) -> libc::n_app {
-        libc::n_app { handle: self.handle.as_raw_handle() }
-    }
-
     pub fn id(&self) -> u32 {
-        let mut id = 0u64;
-        unsafe { libc::n_app_id(self.app(), &mut id) };
-        id as u32
+        process_number(self.handle.as_raw_handle())
     }
 
-    /// 子と、子が起動したアプリを全部止める（`n_app_stop` の tree）。
+    /// 子を止める（`N_PROCESS_TERMINATE`）。
     pub fn kill(&mut self) -> io::Result<()> {
         if self.status.is_some() {
             return Ok(());
         }
-        let r = unsafe { libc::n_app_stop(self.app(), libc::n_app_stop_options::TREE) };
-        // もう終わっていれば止めるものは無い。
-        if failed_with(r, libc::N_ERR_NO_APP) { Ok(()) } else { cvt(r).map(|_| ()) }
+        let r = unsafe {
+            libc::n_handle_call(
+                self.handle.as_raw_handle(),
+                libc::N_PROCESS_TERMINATE,
+                ptr::null_mut(),
+                0,
+            )
+        };
+        if failed_with(r, libc::N_ERR_CLOSED) { Ok(()) } else { cvt(r).map(|_| ()) }
     }
 
-    fn result(&mut self, deadline: u64) -> io::Result<Option<ExitStatus>> {
+    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
         if let Some(status) = self.status {
             return Ok(Some(status));
         }
-        let mut end = libc::n_app_end::default();
-        let r = unsafe { libc::n_app_result(self.app(), deadline, &mut end) };
-        if failed_with(r, libc::N_ERR_NOT_READY) || failed_with(r, libc::N_ERR_TIMEOUT) {
-            return Ok(None);
+        let (buf, _got) = match query_frame(
+            self.handle.as_raw_handle(),
+            c_bytes(libc::N_PROCESS_QUERY_END),
+            libc::N_PROCESS_END_SCHEMA,
+        ) {
+            Ok(v) => v,
+            Err(e) if e.raw_os_error() == Some(libc::N_ERR_NOT_READY as i32) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let frame = buf.as_ptr().cast::<libc::n_frame>();
+        if unsafe { (*frame).payload_bytes } < size_of::<libc::n_process_end>() as u64 {
+            return Err(error_code(libc::N_ERR_CORRUPT));
         }
-        if r < 0 {
-            return Err(error(r));
-        }
-        self.status = Some(ExitStatus(read_end(&end)?));
-        Ok(self.status)
+        let end = unsafe { &*libc::n_frame_payload(frame).cast::<libc::n_process_end>() };
+        let status = ExitStatus(read_end(end)?);
+        self.status = Some(status);
+        Ok(Some(status))
     }
 
     pub fn wait(&mut self) -> io::Result<ExitStatus> {
+        if let Some(status) = self.status {
+            return Ok(status);
+        }
+        let cq = create_cq(4)?;
+        cvt(unsafe {
+            libc::n_handle_watch(
+                self.handle.as_raw_handle(),
+                libc::N_PROCESS_ENDED,
+                cq.as_raw_handle(),
+                0,
+            )
+        })?;
         loop {
-            if let Some(status) = self.result(libc::N_CLOCK_NEVER)? {
+            if let Some(status) = self.try_wait()? {
                 return Ok(status);
             }
+            let mut comp = libc::n_completion::default();
+            cvt(unsafe { libc::n_cq_wait(cq.as_raw_handle(), &mut comp, 1, 1, libc::N_CLOCK_NEVER) })?;
         }
-    }
-
-    /// 期限 0 は過ぎた期限：待たずに見る。
-    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        self.result(0)
     }
 }
 
@@ -550,38 +643,59 @@ impl<'a> fmt::Debug for CommandArgs<'a> {
     }
 }
 
-/// 二つの管を同時に読む：子がどちらかを満たして止まらないように、イベントキューで両方を待つ。
+/// 二つの管を同時に読む：子がどちらかを満たして止まらないように、完了の待ち行列で両方を待つ。
 pub fn read_output(
     out: ChildPipe,
     stdout: &mut Vec<u8>,
     err: ChildPipe,
     stderr: &mut Vec<u8>,
 ) -> io::Result<()> {
-    let mut queue = libc::n_events { handle: -1 };
-    cvt(unsafe { libc::n_events_create(&mut queue) })?;
-    // SAFETY: n_events_create が開いたハンドル。
-    let _owner = unsafe { OwnedHandle::from_raw_handle(queue.handle) };
-    let interest = libc::N_EVENT_RECEIVABLE | libc::N_EVENT_CLOSED;
-    let pipes = [(&out, 0u64), (&err, 1u64)];
-    for (pipe, token) in pipes {
-        cvt(unsafe { libc::n_events_watch(queue, handle(pipe.as_handle().as_raw_handle()), interest, token) })?;
-    }
+    let cq = create_cq(8)?;
+    let interest = libc::N_CHANNEL_RECEIVABLE | libc::N_EVENT_CLOSED;
+    cvt(unsafe {
+        libc::n_handle_watch(out.as_handle().as_raw_handle(), interest, cq.as_raw_handle(), 0)
+    })?;
+    cvt(unsafe {
+        libc::n_handle_watch(err.as_handle().as_raw_handle(), interest, cq.as_raw_handle(), 1)
+    })?;
+
     let mut open = [true, true];
-    let empty = libc::n_notification { token: 0, events: libc::n_event(0), reserved: 0, time: 0 };
-    let mut notifications = [empty; 2];
+    // 見張り登録より前に届いていた分・すでに閉じていた分を先に読む。
+    if !out.read_available(stdout)? {
+        open[0] = false;
+        let _ = unsafe {
+            libc::n_handle_watch(out.as_handle().as_raw_handle(), 0, cq.as_raw_handle(), 0)
+        };
+    }
+    if !err.read_available(stderr)? {
+        open[1] = false;
+        let _ = unsafe {
+            libc::n_handle_watch(err.as_handle().as_raw_handle(), 0, cq.as_raw_handle(), 1)
+        };
+    }
+
+    let mut completions = [libc::n_completion::default(); 4];
     while open[0] || open[1] {
         let n = cvt(unsafe {
-            libc::n_events_wait(queue, notifications.as_mut_ptr(), notifications.len(), libc::N_CLOCK_NEVER)
+            libc::n_cq_wait(
+                cq.as_raw_handle(),
+                completions.as_mut_ptr(),
+                completions.len() as u64,
+                1,
+                libc::N_CLOCK_NEVER,
+            )
         })? as usize;
-        for e in &notifications[..n] {
-            let i = e.token as usize;
-            if !open[i] {
+        for c in &completions[..n] {
+            let i = c.key as usize;
+            if i >= 2 || !open[i] {
                 continue;
             }
             let (pipe, buf) = if i == 0 { (&out, &mut *stdout) } else { (&err, &mut *stderr) };
             if !pipe.read_available(buf)? {
                 open[i] = false;
-                cvt(unsafe { libc::n_events_unwatch(queue, e.token) })?;
+                let _ = unsafe {
+                    libc::n_handle_watch(pipe.as_handle().as_raw_handle(), 0, cq.as_raw_handle(), i as u64)
+                };
             }
         }
     }
@@ -589,5 +703,5 @@ pub fn read_output(
 }
 
 pub fn getpid() -> u32 {
-    unsafe { libc::n_app_self() as u32 }
+    process_number(startup().process)
 }

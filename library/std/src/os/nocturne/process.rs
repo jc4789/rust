@@ -1,8 +1,7 @@
-//! アプリの起動（`n_app_launch`、docs/nocturne-native-abi.md §5）の Nocturne の欄。
+//! プロセスの起動（`n_process_launch`、docs/nocturne-native-abi.md §5）の Nocturne の欄。
 
 #![stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
 
-use crate::borrow::Cow;
 use crate::fmt;
 use crate::os::nocturne::io::RawHandle;
 use crate::process;
@@ -11,9 +10,8 @@ use crate::sys::{AsInner, AsInnerMut, FromInner};
 /// `Command` の Nocturne の欄。
 #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
 pub impl(self) trait CommandExt {
-    /// 子のアプリのハンドルの番号 `number`（0 から上。標準の入出力はハンドルの表ではなく、起動の
-    /// 入力・出力・記録の欄で渡す）に、このアプリのハンドル `handle` を渡す（起動の引渡しの表）。
-    /// このアプリのハンドルは開いたまま残る。
+    /// 子のプロセスのハンドルの番号 `number`（0 から上）に、このプロセスのハンドル `handle` を渡す。
+    /// このプロセスのハンドルは開いたまま残る。
     ///
     /// # Safety
     ///
@@ -21,8 +19,8 @@ pub impl(self) trait CommandExt {
     #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
     unsafe fn pass_handle(&mut self, number: u32, handle: RawHandle) -> &mut process::Command;
 
-    /// 子のアプリのハンドルの番号のうち、まだ渡していない一番小さいもの（0 から上）に、このアプリの
-    /// ハンドル `handle` を渡し、その番号を返す。子の中のハンドルの番号はその番号そのもの。
+    /// 子のプロセスのハンドルの番号のうち、まだ渡していない一番小さいもの（0 から上）に、このプロセスの
+    /// ハンドル `handle` を渡し、その番号を返す。
     ///
     /// # Safety
     ///
@@ -43,33 +41,33 @@ impl CommandExt for process::Command {
     }
 }
 
-/// アプリの終わり方（`n_app_result` が書く `struct n_app_end`、docs/nocturne-native-abi.md §5）。
+/// プロセスの終わり方（問い `"end"` が返す `struct n_process_end`、docs/nocturne-native-abi.md §5）。
 /// 終わりの原因は一つで、最初に決まったものが残る。
 #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum AppEnd {
-    /// プログラムが自分で終わった（exited）。値はその code。
-    Exited(i32),
-    /// プログラムが自分を失敗として打ち切った（aborted。ISO C の `abort` など）。
+    /// プログラムが自分で終わった（`N_PROCESS_EXITED`）。値はその code。
+    Exited(i64),
+    /// プログラムが自分を失敗として打ち切った（`N_PROCESS_ABORTED`）。
     Aborted {
         /// 打ち切ったスレッド。
         thread: u64,
-        /// 打ち切りを呼んだ番地（プログラムが言ったもの）。
+        /// 打ち切りを呼んだ番地。
         from: u64,
     },
-    /// スレッドの CPU の例外（fault）。
+    /// スレッドの CPU の例外（`N_PROCESS_FAULTED`）。
     Fault {
         /// 例外を起こしたスレッドと命令と CPU。
         at: AppPlace,
         /// 頁違反（vector 14）で触れた番地。ほかの例外では 0。
         address: u64,
-        /// 例外の error code（AMD64 APM Vol. 2 §8.4）。持たない例外では 0。
+        /// 例外の error code。持たない例外では 0。
         error: u64,
-        /// 例外の番号（AMD64 APM Vol. 2 Table 8-1）。
-        vector: u32,
+        /// 例外の番号。
+        vector: u64,
     },
-    /// スレッドが資源を使い切った（resource）。
+    /// スレッドが資源を使い切った（`N_PROCESS_EXHAUSTED`）。
     Resource {
         /// 使い切ったスレッドと命令と CPU。
         at: AppPlace,
@@ -78,23 +76,21 @@ pub enum AppEnd {
         /// 使い切った資源。
         resource: AppResource,
     },
-    /// エントリーイメージの外からカーネルへ入った（foreign_call）。
+    /// システムエントリーページの外からカーネルへ入った（`N_PROCESS_FOREIGN_CALL`）。
     ForeignCall {
         /// 入ったスレッドと命令と CPU。
         at: AppPlace,
         /// 呼出しの番号。
         call: u64,
     },
-    /// 止められた（stopped）。
+    /// 止められた（`N_PROCESS_STOPPED`）。
     Stopped {
         /// わけ。
         reason: AppStopReason,
-        /// 止めたアプリ（`n_app_self` の値）。システムが止めたなら 0。
-        by_app: u64,
-        /// 止めたアプリのプログラムの名（NUL で終わる。32 バイトちょうどなら NUL は無い）。
-        by_program: [u8; 32],
-        /// 止めるように頼まれたアプリ（`n_app_stop` が指したアプリ。木ごとなら木の根）。
-        asked_app: u64,
+        /// 止めたプロセスを起動したノードのボリューム番号（カーネルなら 0）。
+        by_volume: u64,
+        /// 止めたプロセスを起動したノードの番号（カーネルなら 0）。
+        by_node: u64,
     },
 }
 
@@ -107,22 +103,21 @@ pub struct AppPlace {
     /// 命令の番地。
     pub instruction: u64,
     /// スレッドが走っていた CPU の番号。
-    pub cpu: u32,
+    pub cpu: u64,
 }
 
-/// スレッドが使い切る資源（中核の契約の `app_resource`）。
+/// スレッドが使い切る資源（`enum n_process_resource`）。
 #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum AppResource {
     /// スタック。
     Stack,
-    /// スレッドが初めて触れた頁に、システムが記憶を割り当てられなかった。
-    /// 中身は触れた区間。
+    /// 初めて触れた頁に記憶を割り当てられなかった。中身は触れた区間。
     Memory(AppRegion),
 }
 
-/// アプリの番地の空間の区間（中核の契約の `app_region`）。
+/// プロセスの番地の空間の区間（`enum n_process_region`）。
 #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
@@ -133,28 +128,23 @@ pub enum AppRegion {
     Image,
     /// スタック。
     Stack,
-    /// 共有のページのマップ。
-    Shared,
+    /// section の写し。
+    Section,
     /// 予約の区間の私的な頁。
     Reserved,
 }
 
-/// アプリが止められたわけ（中核の契約の `app_stop_reason`）。
+/// プロセスが止められたわけ（`enum n_process_stop`）。
 #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum AppStopReason {
-    /// アプリが止めた（`n_app_stop`）。
-    Asked,
-    /// アプリのセッションが終わった。
-    Session,
-    /// 電源を切る前か再起動の前に、システムが全部のアプリを止めた。
+    /// `N_PROCESS_TERMINATE` で止められた。
+    Terminated,
+    /// 属する job が終わった。
+    Job,
+    /// 電源を切る前か再起動の前に、システムが全部のプロセスを止めた。
     Power,
-}
-
-fn program_name(name: &[u8; 32]) -> Cow<'_, str> {
-    let length = name.iter().position(|&b| b == 0).unwrap_or(name.len());
-    crate::string::String::from_utf8_lossy(&name[..length])
 }
 
 fn write_place(f: &mut fmt::Formatter<'_>, at: &AppPlace) -> fmt::Result {
@@ -180,7 +170,7 @@ impl fmt::Display for AppEnd {
                             AppRegion::Unknown => "address space",
                             AppRegion::Image => "program image",
                             AppRegion::Stack => "stack",
-                            AppRegion::Shared => "shared mapping",
+                            AppRegion::Section => "section mapping",
                             AppRegion::Reserved => "reserved memory",
                         };
                         write!(f, "no memory for a page of its {region}: ")?
@@ -190,15 +180,15 @@ impl fmt::Display for AppEnd {
                 write!(f, ", address {address:#x}")
             }
             AppEnd::ForeignCall { at, call } => {
-                write!(f, "entered the kernel outside the entry image (call {call}): ")?;
+                write!(f, "entered the kernel outside the entry page (call {call}): ")?;
                 write_place(f, at)
             }
-            AppEnd::Stopped { reason: AppStopReason::Session, .. } => f.write_str("stopped: its session ended"),
+            AppEnd::Stopped { reason: AppStopReason::Job, .. } => f.write_str("stopped: its job ended"),
             AppEnd::Stopped { reason: AppStopReason::Power, .. } => {
                 f.write_str("stopped by the system before power-off or restart")
             }
-            AppEnd::Stopped { reason: AppStopReason::Asked, by_app, by_program, .. } => {
-                write!(f, "stopped by {} (app {by_app})", program_name(by_program))
+            AppEnd::Stopped { reason: AppStopReason::Terminated, by_volume, by_node } => {
+                write!(f, "terminated by node ({by_volume:#x}, {by_node:#x})")
             }
         }
     }
@@ -207,11 +197,11 @@ impl fmt::Display for AppEnd {
 /// `ExitStatus` の Nocturne の欄。
 #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
 pub impl(self) trait ExitStatusExt {
-    /// アプリの終わり方から。
+    /// プロセスの終わり方から。
     #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
     fn from_app_end(end: AppEnd) -> Self;
 
-    /// アプリがどう終わったか。`code` は自分で終わった時だけ値を持ち、ほかの終わり方はここで分かる。
+    /// プロセスがどう終わったか。`code` は自分で終わった時だけ値を持ち、ほかの終わり方はここで分かる。
     #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
     fn app_end(&self) -> AppEnd;
 }

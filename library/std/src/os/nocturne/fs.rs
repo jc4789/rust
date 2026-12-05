@@ -1,4 +1,4 @@
-//! C: の項目の欄（`struct kabi_entry`）。
+//! ストアのノードとファイルの欄（`struct n_store_info`）。
 
 #![stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
 
@@ -8,14 +8,17 @@ use crate::sys::AsInner;
 /// `Metadata` の Nocturne の欄。
 #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
 pub impl(self) trait MetadataExt {
-    /// C: の上の項目そのものの番号。移しても変わらず、別の項目に使われない。リンクが無いので、綴りの
-    /// 違う二つのパスが同じ項目かはこれで分かる。
+    /// ボリュームの上のノード番号（`node_id`）。移しても変わらず、別の物に使われない。
     #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
     fn id(&self) -> u64;
 
-    /// 名前の持ち主の利用者の番号。
+    /// 属するボリュームの番号（`volume_id`）。
     #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
-    fn owner(&self) -> u32;
+    fn volume_id(&self) -> u64;
+
+    /// ノードまたはファイルの型の名前（`"file"`, `"node_general"`, `"node_program"` など）。
+    #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
+    fn node_type(&self) -> &str;
 }
 
 #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
@@ -24,7 +27,11 @@ impl MetadataExt for Metadata {
         self.as_inner().id()
     }
 
-    fn owner(&self) -> u32 {
-        self.as_inner().owner()
+    fn volume_id(&self) -> u64 {
+        self.as_inner().volume_id()
+    }
+
+    fn node_type(&self) -> &str {
+        self.as_inner().node_type()
     }
 }

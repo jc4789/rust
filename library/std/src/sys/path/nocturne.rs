@@ -2,7 +2,7 @@
 //!
 //! A path is complete when it has a root (`C:\a`, `\a`, `/a`). A drive
 //! without a root (`C:`, `C:a`) names the current folder, like a relative
-//! path. The C library completes paths (`n_path_complete`).
+//! path. `sys::pal` completes paths lexically against the current directory.
 
 use crate::ffi::OsStr;
 use crate::io;

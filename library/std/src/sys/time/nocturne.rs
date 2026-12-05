@@ -6,7 +6,7 @@ use crate::time::Duration;
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
 pub struct Instant(Duration);
 
-/// 1970 年からの時間。壁時計と C: の更新時刻は 1970 年より前を持たない。
+/// 1970 年からの時間。壁時計とストアの時刻は 1970 年からの ns。
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
 pub struct SystemTime(Duration);
 
@@ -40,12 +40,12 @@ impl SystemTime {
 
     pub const MIN: SystemTime = SystemTime(Duration::ZERO);
 
-    /// 1970 年からの秒とその秒の中の ns（`struct n_entry` の `modified`・`modified_ns`）。
-    pub fn from_store(seconds: i64, nanoseconds: u32) -> SystemTime {
-        SystemTime(Duration::new(seconds.max(0) as u64, nanoseconds.min(999_999_999)))
+    /// 1970 年からの壁時計の ns（`n_store_info`・`n_store_child` の `created`・`modified`）。
+    pub fn from_wall_ns(ns: i64) -> SystemTime {
+        SystemTime(Duration::from_nanos(ns.max(0) as u64))
     }
 
-    /// 壁時計の ns（`n_document_set_modified` が受ける形）。i64 に入らなければ None。
+    /// 壁時計の ns（`N_STORE_SET_MODIFIED` が受ける形）。i64 に入らなければ None。
     pub fn wall_ns(&self) -> Option<i64> {
         i64::try_from(self.0.as_nanos()).ok()
     }

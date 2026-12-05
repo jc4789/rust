@@ -359,7 +359,14 @@ impl f64 {
     #[stable(feature = "rust1", since = "1.0.0")]
     #[inline]
     pub fn powf(self, n: f64) -> f64 {
-        intrinsics::powf(self, n)
+        #[cfg(target_os = "nocturne")]
+        {
+            unsafe { libc::pow(self, n) }
+        }
+        #[cfg(not(target_os = "nocturne"))]
+        {
+            intrinsics::powf(self, n)
+        }
     }
 
     /// Returns the square root of a number.
@@ -416,7 +423,14 @@ impl f64 {
     #[stable(feature = "rust1", since = "1.0.0")]
     #[inline]
     pub fn exp(self) -> f64 {
-        intrinsics::exp(self)
+        #[cfg(target_os = "nocturne")]
+        {
+            unsafe { libc::exp(self) }
+        }
+        #[cfg(not(target_os = "nocturne"))]
+        {
+            intrinsics::exp(self)
+        }
     }
 
     /// Returns `2^(self)`.
@@ -441,7 +455,14 @@ impl f64 {
     #[stable(feature = "rust1", since = "1.0.0")]
     #[inline]
     pub fn exp2(self) -> f64 {
-        intrinsics::exp2(self)
+        #[cfg(target_os = "nocturne")]
+        {
+            unsafe { libc::exp2(self) }
+        }
+        #[cfg(not(target_os = "nocturne"))]
+        {
+            intrinsics::exp2(self)
+        }
     }
 
     /// Returns the natural logarithm of the number.
@@ -476,7 +497,14 @@ impl f64 {
     #[stable(feature = "rust1", since = "1.0.0")]
     #[inline]
     pub fn ln(self) -> f64 {
-        intrinsics::log(self)
+        #[cfg(target_os = "nocturne")]
+        {
+            unsafe { libc::log(self) }
+        }
+        #[cfg(not(target_os = "nocturne"))]
+        {
+            intrinsics::log(self)
+        }
     }
 
     /// Returns the logarithm of the number with respect to an arbitrary base.
@@ -546,7 +574,14 @@ impl f64 {
     #[stable(feature = "rust1", since = "1.0.0")]
     #[inline]
     pub fn log2(self) -> f64 {
-        intrinsics::log2(self)
+        #[cfg(target_os = "nocturne")]
+        {
+            unsafe { libc::log2(self) }
+        }
+        #[cfg(not(target_os = "nocturne"))]
+        {
+            intrinsics::log2(self)
+        }
     }
 
     /// Returns the base 10 logarithm of the number.
@@ -579,7 +614,14 @@ impl f64 {
     #[stable(feature = "rust1", since = "1.0.0")]
     #[inline]
     pub fn log10(self) -> f64 {
-        intrinsics::log10(self)
+        #[cfg(target_os = "nocturne")]
+        {
+            unsafe { libc::log10(self) }
+        }
+        #[cfg(not(target_os = "nocturne"))]
+        {
+            intrinsics::log10(self)
+        }
     }
 
     /// The positive difference of two numbers.
@@ -704,7 +746,14 @@ impl f64 {
     #[stable(feature = "rust1", since = "1.0.0")]
     #[inline]
     pub fn sin(self) -> f64 {
-        intrinsics::sin(self)
+        #[cfg(target_os = "nocturne")]
+        {
+            unsafe { libc::sin(self) }
+        }
+        #[cfg(not(target_os = "nocturne"))]
+        {
+            intrinsics::sin(self)
+        }
     }
 
     /// Computes the cosine of a number (in radians).
@@ -728,7 +777,14 @@ impl f64 {
     #[stable(feature = "rust1", since = "1.0.0")]
     #[inline]
     pub fn cos(self) -> f64 {
-        intrinsics::cos(self)
+        #[cfg(target_os = "nocturne")]
+        {
+            unsafe { libc::cos(self) }
+        }
+        #[cfg(not(target_os = "nocturne"))]
+        {
+            intrinsics::cos(self)
+        }
     }
 
     /// Computes the tangent of a number (in radians).
