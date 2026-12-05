@@ -136,9 +136,8 @@ pub enum LinkerFlavor {
     Bpf,
     /// LLVM bitcode linker that can be used as a `self-contained` linker
     Llbc,
-    /// Nocturne の .NOS のリンカー nos-link（Nocturne の docs/nos.md）。`Cc::Yes` は nos-link を起こす clang の
-    /// Nocturne の driver（SDK の crt1.o と C ライブラリーを足す）。
-    Nos(Cc),
+    /// Nocturne の .NOS のリンカー nos-link（Nocturne の docs/nos.md の 6 章）。
+    Nos,
 }
 
 /// Linker flavors available externally through command line (`-Clinker-flavor`)
@@ -157,7 +156,7 @@ pub enum LinkerFlavorCli {
     EmCc,
     Bpf,
     Llbc,
-    Nos(Cc),
+    Nos,
 
     // Legacy stable values
     Gcc,
@@ -178,7 +177,7 @@ impl LinkerFlavorCli {
             | LinkerFlavorCli::EmCc
             | LinkerFlavorCli::Bpf
             | LinkerFlavorCli::Llbc
-            | LinkerFlavorCli::Nos(..) => true,
+            | LinkerFlavorCli::Nos => true,
             LinkerFlavorCli::Gcc
             | LinkerFlavorCli::Ld
             | LinkerFlavorCli::Lld(..)
@@ -214,7 +213,7 @@ impl LinkerFlavor {
             LinkerFlavorCli::EmCc => LinkerFlavor::EmCc,
             LinkerFlavorCli::Bpf => LinkerFlavor::Bpf,
             LinkerFlavorCli::Llbc => LinkerFlavor::Llbc,
-            LinkerFlavorCli::Nos(cc) => LinkerFlavor::Nos(cc),
+            LinkerFlavorCli::Nos => LinkerFlavor::Nos,
 
             // Below: legacy stable values
             LinkerFlavorCli::Gcc => match lld_flavor {
@@ -254,7 +253,7 @@ impl LinkerFlavor {
             LinkerFlavor::EmCc => LinkerFlavorCli::Em,
             LinkerFlavor::Bpf => LinkerFlavorCli::Bpf,
             LinkerFlavor::Llbc => LinkerFlavorCli::Llbc,
-            LinkerFlavor::Nos(cc) => LinkerFlavorCli::Nos(cc),
+            LinkerFlavor::Nos => LinkerFlavorCli::Nos,
         }
     }
 
@@ -269,7 +268,7 @@ impl LinkerFlavor {
             LinkerFlavor::EmCc => LinkerFlavorCli::EmCc,
             LinkerFlavor::Bpf => LinkerFlavorCli::Bpf,
             LinkerFlavor::Llbc => LinkerFlavorCli::Llbc,
-            LinkerFlavor::Nos(cc) => LinkerFlavorCli::Nos(cc),
+            LinkerFlavor::Nos => LinkerFlavorCli::Nos,
         }
     }
 
@@ -284,7 +283,7 @@ impl LinkerFlavor {
             LinkerFlavorCli::EmCc => (Some(Cc::Yes), Some(Lld::Yes)),
             LinkerFlavorCli::Bpf => (None, None),
             LinkerFlavorCli::Llbc => (None, None),
-            LinkerFlavorCli::Nos(cc) => (Some(cc), None),
+            LinkerFlavorCli::Nos => (None, None),
 
             // Below: legacy stable values
             LinkerFlavorCli::Gcc => (Some(Cc::Yes), None),
@@ -324,8 +323,6 @@ impl LinkerFlavor {
             Err((Some(Cc::No), Some(Lld::Yes)))
         } else if stem == "ld" || stem.ends_with("-ld") || stem == "link" {
             Err((Some(Cc::No), Some(Lld::No)))
-        } else if stem == "nos-link" {
-            Err((Some(Cc::No), None))
         } else {
             Err((None, None))
         }
@@ -342,8 +339,7 @@ impl LinkerFlavor {
             LinkerFlavor::WasmLld(cc) => LinkerFlavor::WasmLld(cc_hint.unwrap_or(cc)),
             LinkerFlavor::Unix(cc) => LinkerFlavor::Unix(cc_hint.unwrap_or(cc)),
             LinkerFlavor::Msvc(lld) => LinkerFlavor::Msvc(lld_hint.unwrap_or(lld)),
-            LinkerFlavor::Nos(cc) => LinkerFlavor::Nos(cc_hint.unwrap_or(cc)),
-            LinkerFlavor::EmCc | LinkerFlavor::Bpf | LinkerFlavor::Llbc => self,
+            LinkerFlavor::EmCc | LinkerFlavor::Bpf | LinkerFlavor::Llbc | LinkerFlavor::Nos => self,
         }
     }
 
@@ -371,7 +367,7 @@ impl LinkerFlavor {
                 | (LinkerFlavor::EmCc, LinkerFlavorCli::EmCc)
                 | (LinkerFlavor::Bpf, LinkerFlavorCli::Bpf)
                 | (LinkerFlavor::Llbc, LinkerFlavorCli::Llbc)
-                | (LinkerFlavor::Nos(..), LinkerFlavorCli::Nos(..)) => return true,
+                | (LinkerFlavor::Nos, LinkerFlavorCli::Nos) => return true,
                 _ => {}
             }
 
@@ -395,7 +391,7 @@ impl LinkerFlavor {
             | LinkerFlavor::EmCc
             | LinkerFlavor::Bpf
             | LinkerFlavor::Llbc
-            | LinkerFlavor::Nos(..) => LldFlavor::Ld,
+            | LinkerFlavor::Nos => LldFlavor::Ld,
             LinkerFlavor::Darwin(..) => LldFlavor::Ld64,
             LinkerFlavor::WasmLld(..) => LldFlavor::Wasm,
             LinkerFlavor::Msvc(..) => LldFlavor::Link,
@@ -421,7 +417,7 @@ impl LinkerFlavor {
             | LinkerFlavor::Unix(_)
             | LinkerFlavor::Bpf
             | LinkerFlavor::Llbc
-            | LinkerFlavor::Nos(..) => false,
+            | LinkerFlavor::Nos => false,
         }
     }
 
@@ -433,14 +429,13 @@ impl LinkerFlavor {
             | LinkerFlavor::Darwin(Cc::Yes, _)
             | LinkerFlavor::WasmLld(Cc::Yes)
             | LinkerFlavor::Unix(Cc::Yes)
-            | LinkerFlavor::Nos(Cc::Yes)
             | LinkerFlavor::EmCc => true,
             LinkerFlavor::Gnu(..)
             | LinkerFlavor::Darwin(..)
             | LinkerFlavor::WasmLld(_)
             | LinkerFlavor::Msvc(_)
             | LinkerFlavor::Unix(_)
-            | LinkerFlavor::Nos(_)
+            | LinkerFlavor::Nos
             | LinkerFlavor::Bpf
             | LinkerFlavor::Llbc => false,
         }
@@ -518,8 +513,7 @@ linker_flavor_cli_impls! {
     (LinkerFlavorCli::EmCc) "em-cc"
     (LinkerFlavorCli::Bpf) "bpf"
     (LinkerFlavorCli::Llbc) "llbc"
-    (LinkerFlavorCli::Nos(Cc::No)) "nos"
-    (LinkerFlavorCli::Nos(Cc::Yes)) "nos-cc"
+    (LinkerFlavorCli::Nos) "nos"
 
     // Legacy stable flavors
     (LinkerFlavorCli::Gcc) "gcc"
@@ -1262,7 +1256,7 @@ crate::target_spec_enum! {
     /// Nocturne の .NOS のイメージが動く空間（Nocturne の docs/nos.md）。nos-link の出力の種類は、これと crate の
     /// 種類で決まる。
     pub enum NosSpace {
-        /// プロセス：実行ファイルは program、cdylib と proc-macro は library（名前のエクスポートを持つ）。
+        /// プロセス：実行ファイルは program、dylib・cdylib・proc-macro は library。
         Process = "process",
         /// カーネル：実行ファイルは kernel、cdylib は driver（カーネルの名前をインポートし、エクスポートを持たない）。
         Kernel = "kernel",
@@ -1272,15 +1266,16 @@ crate::target_spec_enum! {
 }
 
 impl BinaryFormat {
-    /// Returns [`object::BinaryFormat`] for given `BinaryFormat`
-    pub fn to_object(&self) -> object::BinaryFormat {
+    /// Returns [`object::BinaryFormat`] for given `BinaryFormat`。.NOS は `None`：そのオブジェクトと添付のデータは、
+    /// LLVM のバックエンドが読み書きする（`rustc_codegen_llvm::back::nos`）。
+    pub fn to_object(&self) -> Option<object::BinaryFormat> {
         match self {
-            Self::Coff => object::BinaryFormat::Coff,
-            Self::Elf => object::BinaryFormat::Elf,
-            Self::MachO => object::BinaryFormat::MachO,
-            Self::Wasm => object::BinaryFormat::Wasm,
-            Self::Xcoff => object::BinaryFormat::Xcoff,
-            Self::Nos => object::BinaryFormat::Nos,
+            Self::Coff => Some(object::BinaryFormat::Coff),
+            Self::Elf => Some(object::BinaryFormat::Elf),
+            Self::MachO => Some(object::BinaryFormat::MachO),
+            Self::Wasm => Some(object::BinaryFormat::Wasm),
+            Self::Xcoff => Some(object::BinaryFormat::Xcoff),
+            Self::Nos => None,
         }
     }
 
@@ -2346,11 +2341,6 @@ pub struct TargetOptions {
     pub dll_tls_export: bool,
     /// If dynamic linking is available, whether only cdylibs are supported.
     pub only_cdylib: bool,
-    /// If dynamic linking is available, whether a Rust `dylib` can be made: a library that programs
-    /// and other libraries are linked against, whose names the linker turns into imports of theirs.
-    /// Where the linker resolves a program's names only inside the program (Nocturne's nos-link),
-    /// `cdylib` and `proc-macro` remain. Defaults to true.
-    pub rust_dylibs: bool,
     /// Whether executables are available on this target. Defaults to true.
     pub executables: bool,
     /// Relocation model to use in object file. Corresponds to `llc
@@ -2464,6 +2454,9 @@ pub struct TargetOptions {
     /// Whether the runtime startup code requires the `main` function be passed
     /// `argc` and `argv` values.
     pub main_needs_argc_argv: bool,
+    /// dylib を持つ Rust の crate を、`-C prefer-dynamic` と同じに、いつも動的に結ぶか。言語のランタイムが一つの共有
+    /// ライブラリーである target が使う。
+    pub prefer_dynamic: bool,
 
     /// Flag indicating whether #[thread_local] is available for this target.
     pub has_thread_local: bool,
@@ -2644,6 +2637,14 @@ pub struct TargetOptions {
     /// The name of entry function.
     /// Default value is "main"
     pub entry_name: StaticCow<str>,
+    /// 入口の関数の、前向きの CFI の型の符号。ランタイムが照らす間接の呼び出しで入口を呼ぶ target が使う。
+    pub entry_cfi_encoding: Option<StaticCow<str>>,
+    /// 入口の関数は、ランタイムが整えた起動の欄へのポインターを一つ受け、`argv` の代わりに（`argc` は 0）start の
+    /// 関数へ渡す。
+    pub entry_frame: bool,
+    /// ABI が全部の間接の呼び出しを前向きの CFI で照らす：関数は型の 64 bit の識別子を持ち、C の呼び方の関数の型は
+    /// 同じ呼び方で呼ぶ C の宣言として符号化する。KCFI のサニタイザーを含む。
+    pub forward_cfi: bool,
 
     /// The ABI of the entry function.
     /// Default value is `CanonAbi::C`
@@ -2691,7 +2692,7 @@ fn add_link_args_iter(
         | LinkerFlavor::EmCc
         | LinkerFlavor::Bpf
         | LinkerFlavor::Llbc
-        | LinkerFlavor::Nos(..) => {}
+        | LinkerFlavor::Nos => {}
     }
 }
 
@@ -2797,7 +2798,6 @@ impl Default for TargetOptions {
             dynamic_linking: false,
             dll_tls_export: true,
             only_cdylib: false,
-            rust_dylibs: true,
             executables: true,
             relocation_model: RelocModel::Pic,
             code_model: None,
@@ -2849,6 +2849,7 @@ impl Default for TargetOptions {
             link_env_remove: cvs![],
             archive_format: "gnu".into(),
             main_needs_argc_argv: true,
+            prefer_dynamic: false,
             allow_asm: true,
             static_initializer_must_be_acyclic: false,
             has_thread_local: false,
@@ -2896,6 +2897,9 @@ impl Default for TargetOptions {
             generate_arange_section: true,
             supports_stack_protector: true,
             entry_name: "main".into(),
+            entry_cfi_encoding: None,
+            entry_frame: false,
+            forward_cfi: false,
             entry_abi: CanonAbi::C,
             supports_fentry: false,
             supports_xray: false,

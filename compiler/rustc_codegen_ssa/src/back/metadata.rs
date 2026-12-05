@@ -25,6 +25,10 @@ use tracing::debug;
 use super::apple;
 use crate::diagnostics;
 
+/// The name of the section (or, on .NOS, of the image's attached data) holding the metadata of a
+/// dylib or proc-macro crate.
+pub const DYLIB_METADATA_NAME: &str = ".rustc";
+
 /// The default metadata loader. This is used by cg_llvm and cg_clif.
 ///
 /// # Metadata location
@@ -100,7 +104,7 @@ impl MetadataLoader for DefaultMetadataLoader {
                 }
             })
         } else {
-            load_metadata_with(path, |data| search_for_section(path, data, ".rustc"))
+            load_metadata_with(path, |data| search_for_section(path, data, DYLIB_METADATA_NAME))
         }
     }
 }
@@ -207,7 +211,7 @@ pub(crate) fn create_object_file(sess: &Session) -> Option<write::Object<'static
     else {
         return None;
     };
-    let binary_format = sess.target.binary_format.to_object();
+    let binary_format = sess.target.binary_format.to_object()?;
 
     let mut file = write::Object::new(binary_format, architecture, endianness);
     file.set_sub_architecture(sub_architecture);
@@ -444,7 +448,7 @@ fn macho_is_arm64e(target: &Target) -> bool {
     target.llvm_target.starts_with("arm64e")
 }
 
-pub(crate) enum MetadataPosition {
+pub enum MetadataPosition {
     First,
     Last,
 }
@@ -480,16 +484,11 @@ pub(crate) enum MetadataPosition {
 /// * ELF - All other targets are similar to Windows in that there's a
 ///   `SHF_EXCLUDE` flag we can set on sections in an object file to get
 ///   automatically removed from the final output.
-pub(crate) fn create_wrapper_file(
+pub fn create_wrapper_file(
     sess: &Session,
     section_name: String,
     data: &[u8],
 ) -> (Vec<u8>, MetadataPosition) {
-    // .NOS のアーカイブはツール用のデータを自分のメンバーとして持つ（Nocturne の docs/nos.md の 9 章。リンカーは
-    // 読まない）ので、データを包まない。
-    if sess.target.binary_format == rustc_target::spec::BinaryFormat::Nos {
-        return (data.to_vec(), MetadataPosition::First);
-    }
     let Some(mut file) = create_object_file(sess) else {
         if sess.target.is_like_wasm {
             return (
@@ -587,16 +586,9 @@ pub fn create_compressed_metadata_file(
     if file.format() == BinaryFormat::Xcoff {
         return create_compressed_metadata_file_for_xcoff(file, &packed_metadata, symbol_name);
     }
-    if file.format() == BinaryFormat::Nos {
-        // BLOB のセクション：イメージがマップしないツール用のデータで、nos-link がイメージの BLOBS に残す
-        // （Nocturne の docs/nos.md の 5.8）。アドレスを持たないので、シンボルは指さない。
-        let section = file.add_section(Vec::new(), b".rustc".to_vec(), SectionKind::Other);
-        file.append_section_data(section, &packed_metadata, 1);
-        return file.write().unwrap();
-    }
     let section = file.add_section(
         file.segment_name(StandardSegment::Data).to_vec(),
-        b".rustc".to_vec(),
+        DYLIB_METADATA_NAME.as_bytes().to_vec(),
         SectionKind::ReadOnlyData,
     );
     match file.format() {

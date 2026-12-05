@@ -123,7 +123,6 @@ impl Target {
         forward_opt!(direct_access_external_data);
         forward!(dll_tls_export);
         forward!(only_cdylib);
-        forward!(rust_dylibs);
         forward!(executables);
         forward!(relocation_model);
         forward_opt!(code_model);
@@ -166,6 +165,7 @@ impl Target {
         forward!(allow_asm);
         forward!(static_initializer_must_be_acyclic);
         forward!(main_needs_argc_argv);
+        forward!(prefer_dynamic);
         forward!(has_thread_local);
         forward!(obj_is_bitcode);
         forward_opt!(max_atomic_width);
@@ -226,6 +226,9 @@ impl Target {
         forward!(supports_stack_protector);
         forward!(small_data_threshold_support);
         forward!(entry_name);
+        forward_opt!(entry_cfi_encoding);
+        forward!(entry_frame);
+        forward!(forward_cfi);
         forward!(supports_fentry);
         forward!(supports_xray);
 
@@ -331,7 +334,6 @@ impl ToJson for Target {
         target_option_val!(direct_access_external_data);
         target_option_val!(dll_tls_export);
         target_option_val!(only_cdylib);
-        target_option_val!(rust_dylibs);
         target_option_val!(executables);
         target_option_val!(relocation_model);
         target_option_val!(code_model);
@@ -368,6 +370,7 @@ impl ToJson for Target {
         target_option_val!(allow_asm);
         target_option_val!(static_initializer_must_be_acyclic);
         target_option_val!(main_needs_argc_argv);
+        target_option_val!(prefer_dynamic);
         target_option_val!(has_thread_local);
         target_option_val!(obj_is_bitcode);
         target_option_val!(min_atomic_width);
@@ -413,6 +416,9 @@ impl ToJson for Target {
         target_option_val!(supports_stack_protector);
         target_option_val!(small_data_threshold_support);
         target_option_val!(entry_name);
+        target_option_val!(entry_cfi_encoding);
+        target_option_val!(entry_frame);
+        target_option_val!(forward_cfi);
         target_option_val!(entry_abi);
         target_option_val!(supports_fentry);
         target_option_val!(supports_xray);
@@ -556,7 +562,6 @@ struct TargetSpecJson {
     direct_access_external_data: Option<bool>,
     dll_tls_export: Option<bool>,
     only_cdylib: Option<bool>,
-    rust_dylibs: Option<bool>,
     executables: Option<bool>,
     relocation_model: Option<RelocModel>,
     code_model: Option<CodeModel>,
@@ -592,6 +597,7 @@ struct TargetSpecJson {
     allow_asm: Option<bool>,
     static_initializer_must_be_acyclic: Option<bool>,
     main_needs_argc_argv: Option<bool>,
+    prefer_dynamic: Option<bool>,
     has_thread_local: Option<bool>,
     obj_is_bitcode: Option<bool>,
     max_atomic_width: Option<u64>,
@@ -637,6 +643,9 @@ struct TargetSpecJson {
     supports_stack_protector: Option<bool>,
     small_data_threshold_support: Option<SmallDataThresholdSupport>,
     entry_name: Option<StaticCow<str>>,
+    entry_cfi_encoding: Option<StaticCow<str>>,
+    entry_frame: Option<bool>,
+    forward_cfi: Option<bool>,
     supports_fentry: Option<bool>,
     supports_xray: Option<bool>,
     entry_abi: Option<ExternAbiWrapper>,

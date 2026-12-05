@@ -467,6 +467,14 @@ impl<'ll> CodegenCx<'ll, '_> {
             llvm::set_dllimport_storage_class(g);
         }
 
+        if crate::nos::is_nos(self) {
+            let upstream = (!def_id.is_local() && !self.tcx.is_codegened_item(def_id))
+                .then_some(def_id.krate);
+            if let Some(library) = crate::nos::import_library(self, def_id, upstream) {
+                crate::nos::set_import(g, &library);
+            }
+        }
+
         self.instances.borrow_mut().insert(instance, g);
         g
     }

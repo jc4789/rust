@@ -55,7 +55,7 @@ use super::archive::{
 };
 use super::command::Command;
 use super::linker::{self, Linker};
-use super::metadata::{MetadataPosition, create_wrapper_file};
+use super::metadata::MetadataPosition;
 use super::rmeta_link::RmetaLinkCache;
 use super::rpath::{self, RPathConfig};
 use super::{apple, rmeta_link, symbol_export, versioned_llvm_target};
@@ -577,7 +577,11 @@ fn link_rlib<'a>(
         let metadata_link = rmeta_link::RmetaLink { rust_object_files, native_lib_filenames };
         let metadata_link_data = metadata_link.encode();
         let (wrapper, _) =
-            create_wrapper_file(sess, rmeta_link::SECTION.to_string(), &metadata_link_data);
+            archive_builder_builder.create_wrapper_file(
+                sess,
+                rmeta_link::SECTION.to_string(),
+                &metadata_link_data,
+            );
         Some(emit_wrapper_file(sess, &wrapper, tmpdir.as_ref(), rmeta_link::FILENAME))
     } else {
         None
@@ -585,8 +589,11 @@ fn link_rlib<'a>(
 
     let trailing_metadata = match flavor {
         RlibFlavor::Normal => {
-            let (metadata, metadata_position) =
-                create_wrapper_file(sess, ".rmeta".to_string(), metadata.stub_or_full());
+            let (metadata, metadata_position) = archive_builder_builder.create_wrapper_file(
+                sess,
+                ".rmeta".to_string(),
+                metadata.stub_or_full(),
+            );
             let metadata = emit_wrapper_file(sess, &metadata, tmpdir.as_ref(), METADATA_FILENAME);
             match metadata_position {
                 MetadataPosition::First => {
@@ -668,7 +675,8 @@ fn link_rlib<'a>(
             let src = read(path).unwrap_or_else(|e| {
                 sess.dcx().emit_fatal(diagnostics::ReadFileError { message: e })
             });
-            let (data, _) = create_wrapper_file(sess, ".bundled_lib".to_string(), &src);
+            let (data, _) =
+                archive_builder_builder.create_wrapper_file(sess, ".bundled_lib".to_string(), &src);
             let wrapper_file = emit_wrapper_file(sess, &data, tmpdir.as_ref(), filename.as_str());
             packed_bundled_libs.push(wrapper_file);
         } else {
@@ -1921,8 +1929,7 @@ pub fn linker_and_flavor(sess: &Session) -> (PathBuf, LinkerFlavor) {
                     }
                     LinkerFlavor::Bpf => "bpf-linker",
                     LinkerFlavor::Llbc => "llvm-bitcode-linker",
-                    LinkerFlavor::Nos(Cc::Yes) => "clang",
-                    LinkerFlavor::Nos(Cc::No) => "nos-link",
+                    LinkerFlavor::Nos => "nos-link",
                 }),
                 flavor,
             )),
@@ -2734,7 +2741,7 @@ fn add_local_crate_metadata_objects(
         );
         let obj = emit_wrapper_file(sess, &data, tmpdir, "rmeta.o");
 
-        cmd.add_object(&obj);
+        cmd.add_crate_metadata(&obj);
     }
 }
 
@@ -2932,7 +2939,6 @@ fn linker_with_args(
         self_contained_components.are_any_components_enabled(),
         &crate_info.target_cpu,
         codegen_backend,
-        crate_info.local_crate_name,
     );
     let link_output_kind = link_output_kind(sess, crate_type);
 

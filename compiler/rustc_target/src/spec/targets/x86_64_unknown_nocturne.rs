@@ -1,6 +1,4 @@
-use crate::spec::{
-    Arch, Cc, LinkerFlavor, StackProbeType, Target, TargetMetadata, TargetOptions, base,
-};
+use crate::spec::{Arch, StackProbeType, Target, TargetMetadata, TargetOptions, base};
 
 pub(crate) fn target() -> Target {
     Target {
@@ -13,20 +11,16 @@ pub(crate) fn target() -> Target {
         },
         pointer_width: 64,
         arch: Arch::X86_64,
-        data_layout:
-            "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128".into(),
+        data_layout: "e-m:e-p272:64:64-i64:64-i128:128-n8:16:32:64-S128".into(),
         options: TargetOptions {
-            // 命令の下限は x86-64-v4（AVX-512 の F・BW・CD・DQ・VL。clang の Nocturne の既定と同じ）。関数の呼び方
-            // （Nocturne の docs/nocturne-native-abi.md の §0）は 256 bit と 512 bit の値を ymm と zmm 一つで渡すので、
-            // AVX-512 が無いと LLVM は一つの値を二つのレジスターに分ける。
-            cpu: "x86-64-v4".into(),
-            max_atomic_width: Some(64),
+            // 命令の下限は x86-64-v3 と FSGSBASE（clang の Nocturne の既定と同じ。下限の名前は Nocturne の
+            // common/x86_64/cpu_baseline.h）。下限の上の命令は、CPU の申告で選ぶ関数の任意の道
+            // （`#[target_feature]`）の中だけに出る。
+            cpu: "x86-64-v3".into(),
+            features: "+fsgsbase".into(),
+            // CMPXCHG16B は下限の機能。
+            max_atomic_width: Some(128),
             stack_probes: StackProbeType::Inline,
-            // clang の既定の target はホストのもの：いつも言う。
-            pre_link_args: TargetOptions::link_args(
-                LinkerFlavor::Nos(Cc::Yes),
-                &["--target=x86_64-unknown-nocturne"],
-            ),
             ..base::nocturne::opts()
         },
     }

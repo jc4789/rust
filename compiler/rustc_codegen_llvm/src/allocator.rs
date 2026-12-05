@@ -8,6 +8,7 @@ use rustc_middle::middle::codegen_fn_attrs::{CodegenFnAttrFlags, CodegenFnAttrs}
 use rustc_middle::ty::TyCtxt;
 use rustc_session::config::DebugInfo;
 use rustc_span::bug;
+use rustc_target::spec::BinaryFormat;
 use rustc_symbol_mangling::mangle_internal_symbol;
 
 use crate::attributes::llfn_attrs_from_instance;
@@ -127,6 +128,14 @@ fn create_wrapper_function<'ll>(
     );
 
     llfn_attrs_from_instance(cx, tcx, llfn, attrs, None, None);
+    let nos = tcx.sess.target.binary_format == BinaryFormat::Nos;
+    if nos {
+        // Rust の呼び方の関数（形の無い印）。エクスポートの印は、ほかの Rust の関数と同じに見える物に付ける。
+        crate::nos::set_no_shape(llfn);
+        if llvm::get_visibility(llfn) == llvm::Visibility::Default {
+            llvm::set_dllexport_storage_class(llfn);
+        }
+    }
 
     let no_return = if no_return {
         // -> ! DIFlagNoReturn
@@ -165,6 +174,9 @@ fn create_wrapper_function<'ll>(
             attributes::apply_to_llfn(callee, llvm::AttributePlace::Function, &[no_return]);
         }
         llvm::set_visibility(callee, llvm::Visibility::Hidden);
+        if nos {
+            crate::nos::set_no_shape(callee);
+        }
 
         let args = args
             .iter()

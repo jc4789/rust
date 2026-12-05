@@ -761,12 +761,18 @@ impl Session {
         self.opts.unstable_opts.sanitizer_kcfi_arity == Some(true)
     }
 
+    /// KCFI：`-Zsanitizer=kcfi`、または前向きの CFI を ABI に持つ target。
     pub fn is_sanitizer_kcfi_enabled(&self) -> bool {
-        self.sanitizers().contains(SanitizerSet::KCFI)
+        self.sanitizers().contains(SanitizerSet::KCFI) || self.target.forward_cfi
     }
 
     pub fn is_split_lto_unit_enabled(&self) -> bool {
         self.opts.unstable_opts.split_lto_unit == Some(true)
+    }
+
+    /// dylib を持つ Rust の crate を動的に結ぶか（`-C prefer-dynamic`、または target の既定）。
+    pub fn prefer_dynamic(&self) -> bool {
+        self.opts.cg.prefer_dynamic || self.target.prefer_dynamic
     }
 
     /// Check whether this compile session and crate type use static crt.
@@ -1541,12 +1547,6 @@ pub fn generate_proc_macro_decls_symbol(stable_crate_id: StableCrateId) -> Strin
     format!("__rustc_proc_macro_decls_{:08x}__", stable_crate_id.as_u64())
 }
 
-/// .NOS の target の proc-macro のイメージが提供し、rustc が読み込む時に名指す契約（プロバイダーの名、major、
-/// minor。Nocturne の docs/records/nos-20261127/sekkei.md の 2.10）。エクスポートは
-/// `generate_proc_macro_decls_symbol` の名前だけ。中身の型（proc_macro の bridge）は rustc の版ごとに変わり、
-/// 版はメタデータで照らすので、契約は版を持たない。
-pub const NOS_PROC_MACRO_CONTRACT: (&str, u32, u32) = ("rust.proc_macro", 1, 0);
-
 /// Validate command line arguments with a `Session`.
 ///
 /// If it is useful to have a Session available already for validating a commandline argument, you
@@ -1660,8 +1660,12 @@ fn validate_commandline_args_with_session_available(sess: &Session) {
         sess.dcx().emit_err(diagnostics::SanitizerCfiRequiresLto);
     }
 
-    // KCFI requires panic=abort
-    if sess.is_sanitizer_kcfi_enabled() && sess.panic_strategy().unwinds() {
+    // KCFI requires panic=abort。前向きの CFI を ABI に持つ target は除く：その LLVM のバックエンドは、巻き戻しの道の
+    // 間接の呼び出しも照らす。
+    if sess.is_sanitizer_kcfi_enabled()
+        && sess.panic_strategy().unwinds()
+        && !sess.target.forward_cfi
+    {
         sess.dcx().emit_err(diagnostics::SanitizerKcfiRequiresPanicAbort);
     }
 

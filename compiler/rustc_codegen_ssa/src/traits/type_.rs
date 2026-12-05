@@ -151,8 +151,8 @@ pub trait LayoutTypeCodegenMethods<'tcx>: BackendTypes {
 pub trait TypeMembershipCodegenMethods<'tcx>: BackendTypes {
     fn add_type_metadata(&self, _function: Self::Function, _typeid: &[u8]) {}
     fn set_type_metadata(&self, _function: Self::Function, _typeid: &[u8]) {}
-    fn add_kcfi_type_metadata(&self, _function: Self::Function, _typeid: u32) {}
-    fn set_kcfi_type_metadata(&self, _function: Self::Function, _typeid: u32) {}
+    fn add_kcfi_type_metadata(&self, _function: Self::Function, _typeid: u64) {}
+    fn set_kcfi_type_metadata(&self, _function: Self::Function, _typeid: u64) {}
 }
 
 pub trait ArgAbiBuilderMethods<'tcx>: BackendTypes {

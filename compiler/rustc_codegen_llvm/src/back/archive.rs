@@ -4,18 +4,37 @@ use std::ffi::{CStr, c_char, c_void};
 use std::io;
 
 use rustc_codegen_ssa::back::archive::{
-    ArArchiveBuilder, ArchiveBuilder, ArchiveBuilderBuilder, DEFAULT_OBJECT_READER, ObjectReader,
+    ArArchiveBuilder, ArchiveBuilder, ArchiveBuilderBuilder, DEFAULT_OBJECT_READER,
+    MetadataPosition, ObjectReader,
 };
+use rustc_codegen_ssa::back::metadata::create_wrapper_file;
 use rustc_session::Session;
+use rustc_target::spec::BinaryFormat;
 
+use crate::back::nos;
 use crate::llvm;
 
 pub(crate) struct LlvmArchiveBuilderBuilder;
 
 impl ArchiveBuilderBuilder for LlvmArchiveBuilderBuilder {
     fn new_archive_builder<'a>(&self, sess: &'a Session) -> Box<dyn ArchiveBuilder + 'a> {
-        // Use the `object` crate to build archives, with a little bit of help from LLVM.
-        Box::new(ArArchiveBuilder::new(sess, &LLVM_OBJECT_READER))
+        match sess.target.binary_format {
+            BinaryFormat::Nos => Box::new(nos::NosObjectBuilder::new(sess)),
+            // Use the `object` crate to build archives, with a little bit of help from LLVM.
+            _ => Box::new(ArArchiveBuilder::new(sess, &LLVM_OBJECT_READER)),
+        }
+    }
+
+    fn create_wrapper_file(
+        &self,
+        sess: &Session,
+        section_name: String,
+        data: &[u8],
+    ) -> (Vec<u8>, MetadataPosition) {
+        match sess.target.binary_format {
+            BinaryFormat::Nos => nos::create_wrapper_file(sess, section_name, data),
+            _ => create_wrapper_file(sess, section_name, data),
+        }
     }
 }
 

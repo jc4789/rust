@@ -21,7 +21,8 @@ use rustc_span::Symbol;
 use rustc_target::spec::Arch;
 use tracing::trace;
 
-use super::metadata::{create_compressed_metadata_file, search_for_section};
+pub use super::metadata::MetadataPosition;
+use super::metadata::{create_compressed_metadata_file, create_wrapper_file, search_for_section};
 use super::rmeta_link::{self, RmetaLinkCache};
 use super::symbol_edit::{apply_edits, collect_internal_names};
 use crate::common;
@@ -65,6 +66,17 @@ impl ImportLibraryItem {
 
 pub trait ArchiveBuilderBuilder {
     fn new_archive_builder<'a>(&self, sess: &'a Session) -> Box<dyn ArchiveBuilder + 'a>;
+
+    /// Wraps `data` into a file that the archive builder takes as a member, so that readers of the
+    /// archive find the data under `section_name` (see [`create_wrapper_file`]).
+    fn create_wrapper_file(
+        &self,
+        sess: &Session,
+        section_name: String,
+        data: &[u8],
+    ) -> (Vec<u8>, MetadataPosition) {
+        create_wrapper_file(sess, section_name, data)
+    }
 
     fn create_dylib_metadata_wrapper(
         &self,
@@ -336,7 +348,6 @@ fn target_archive_format_to_object_kind(format: &str) -> Option<ObjectArchiveKin
         "darwin" => Some(ObjectArchiveKind::Bsd64),
         "coff" => Some(ObjectArchiveKind::Coff),
         "aix_big" => Some(ObjectArchiveKind::AixBig),
-        "nos" => Some(ObjectArchiveKind::Nos),
         _ => None,
     }
 }
@@ -370,7 +381,6 @@ fn archive_kind_display_name(kind: ObjectArchiveKind) -> String {
         ObjectArchiveKind::Bsd64 => "Darwin".to_string(),
         ObjectArchiveKind::Coff => "COFF".to_string(),
         ObjectArchiveKind::AixBig => "AIX big".to_string(),
-        ObjectArchiveKind::Nos => ".NOS".to_string(),
         _ => format!("{kind:?}"),
     }
 }
@@ -577,7 +587,6 @@ impl<'a> ArArchiveBuilder<'a> {
             "darwin" => ArchiveKind::Darwin,
             "coff" => ArchiveKind::Coff,
             "aix_big" => ArchiveKind::AixBig,
-            "nos" => ArchiveKind::Nos,
             kind => {
                 self.sess.dcx().emit_fatal(UnknownArchiveKind { kind });
             }

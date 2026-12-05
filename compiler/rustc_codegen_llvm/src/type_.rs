@@ -330,6 +330,13 @@ impl<'ll, 'tcx> LayoutTypeCodegenMethods<'tcx> for CodegenCx<'ll, 'tcx> {
     }
 }
 
+impl<'ll, 'tcx> CodegenCx<'ll, 'tcx> {
+    /// KCFI の識別子の定数：前向きの CFI を ABI に持つ target は 64 bit、ほかは 32 bit。
+    pub(crate) fn kcfi_typeid(&self, id: u64) -> &'ll Value {
+        if self.tcx.sess.target.forward_cfi { self.const_u64(id) } else { self.const_u32(id as u32) }
+    }
+}
+
 impl<'ll, 'tcx> TypeMembershipCodegenMethods<'tcx> for CodegenCx<'ll, 'tcx> {
     fn add_type_metadata(&self, function: &'ll Value, typeid: &[u8]) {
         let typeid_metadata = self.create_metadata(typeid);
@@ -343,13 +350,13 @@ impl<'ll, 'tcx> TypeMembershipCodegenMethods<'tcx> for CodegenCx<'ll, 'tcx> {
         self.global_set_metadata_node(function, llvm::MD_type, &v);
     }
 
-    fn add_kcfi_type_metadata(&self, function: &'ll Value, kcfi_typeid: u32) {
-        let kcfi_type_metadata = [llvm::LLVMValueAsMetadata(self.const_u32(kcfi_typeid))];
+    fn add_kcfi_type_metadata(&self, function: &'ll Value, kcfi_typeid: u64) {
+        let kcfi_type_metadata = [llvm::LLVMValueAsMetadata(self.kcfi_typeid(kcfi_typeid))];
         self.global_add_metadata_node(function, llvm::MD_kcfi_type, &kcfi_type_metadata);
     }
 
-    fn set_kcfi_type_metadata(&self, function: &'ll Value, kcfi_typeid: u32) {
-        let kcfi_type_metadata = [llvm::LLVMValueAsMetadata(self.const_u32(kcfi_typeid))];
+    fn set_kcfi_type_metadata(&self, function: &'ll Value, kcfi_typeid: u64) {
+        let kcfi_type_metadata = [llvm::LLVMValueAsMetadata(self.kcfi_typeid(kcfi_typeid))];
         self.global_set_metadata_node(function, llvm::MD_kcfi_type, &kcfi_type_metadata);
     }
 }

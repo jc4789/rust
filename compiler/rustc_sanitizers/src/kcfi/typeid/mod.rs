@@ -12,6 +12,8 @@ use twox_hash::XxHash64;
 
 pub use crate::cfi::typeid::{TypeIdOptions, itanium_cxx_abi};
 
+pub mod nocturne;
+
 /// Returns a KCFI type metadata identifier for the specified FnAbi.
 pub fn typeid_for_fnabi<'tcx>(
     tcx: TyCtxt<'tcx>,
@@ -29,7 +31,7 @@ pub fn typeid_for_fnabi<'tcx>(
 pub fn typeid_for_instance<'tcx>(
     tcx: TyCtxt<'tcx>,
     instance: Instance<'tcx>,
-    mut options: TypeIdOptions,
+    options: TypeIdOptions,
 ) -> u32 {
     // KCFI support for Rust shares most of its implementation with the CFI support, with some key
     // differences:
@@ -46,12 +48,18 @@ pub fn typeid_for_instance<'tcx>(
     //
     // This was implemented for KCFI support in #123106 and #123052 (which introduced the
     // ReifyReason). The tracking issue for KCFI support for Rust is #123479.
-    if matches!(instance.def, InstanceKind::Shim(ShimKind::Reify(_, Some(ReifyReason::FnPtr)))) {
-        options.insert(TypeIdOptions::USE_CONCRETE_SELF);
-    }
+    let options = instance_options(instance, options);
     // A KCFI type metadata identifier is a 32-bit constant produced by taking the lower half of the
     // xxHash64 of the type metadata identifier. (See llvm/llvm-project@cff5bef.)
     let mut hash: XxHash64 = Default::default();
     hash.write(itanium_cxx_abi::typeid_for_instance(tcx, instance, options).as_bytes());
     hash.finish() as u32
+}
+
+/// `instance` の型の符号の選び：関数のポインターにするための reify の shim は、具体的な `Self` の型で符号化する。
+fn instance_options(instance: Instance<'_>, mut options: TypeIdOptions) -> TypeIdOptions {
+    if matches!(instance.def, InstanceKind::Shim(ShimKind::Reify(_, Some(ReifyReason::FnPtr)))) {
+        options.insert(TypeIdOptions::USE_CONCRETE_SELF);
+    }
+    options
 }

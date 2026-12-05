@@ -245,31 +245,19 @@ fn prefix_and_suffix<'tcx>(
     let mut end = String::new();
     match asm_binary_format {
         BinaryFormat::Nos => {
-            // Nocturne の .NOS（docs/nos.md の 8 章）：セクションの役割 @code がイメージのリージョンを決め、名前は
-            // 関数ごとのセクションを分けるだけ。
-            if let Some(section) = &link_section {
-                writeln!(begin, ".pushsection {section}, @code").unwrap();
-            } else if function_sections {
-                writeln!(begin, ".pushsection .text.{asm_name}, @code").unwrap();
-            } else {
-                writeln!(begin, ".text").unwrap();
-            }
+            // .NOS の塊（docs/nos.md の 5.1）：名前は塊を分けるだけで、中身は種類 code が決める。エクスポートは
+            // 既定の可視性の定義の印（rustc_codegen_llvm の `set_visibility` と同じ決まり）。
+            let chunk = link_section.clone().unwrap_or_else(|| format!(".text.{asm_name}"));
+            writeln!(begin, ".nos_chunk \"{chunk}\", code").unwrap();
             writeln!(begin, ".balign {align_bytes}").unwrap();
             write_linkage(&mut begin).unwrap();
             match visibility {
-                Visibility::Default => {}
-                Visibility::Protected => writeln!(begin, ".protected {asm_name}").unwrap(),
+                Visibility::Default | Visibility::Protected => {
+                    writeln!(begin, ".nos_export {asm_name}").unwrap()
+                }
                 Visibility::Hidden => writeln!(begin, ".hidden {asm_name}").unwrap(),
             }
-            writeln!(begin, ".type {asm_name}, @function").unwrap();
             writeln!(begin, "{asm_name}:").unwrap();
-
-            writeln!(end).unwrap();
-            writeln!(end, ".Lfunc_end_{asm_name}:").unwrap();
-            writeln!(end, ".size {asm_name}, . - {asm_name}").unwrap();
-            if link_section.is_some() || function_sections {
-                writeln!(end, ".popsection").unwrap();
-            }
         }
         BinaryFormat::Elf => {
             let progbits = match is_arm {

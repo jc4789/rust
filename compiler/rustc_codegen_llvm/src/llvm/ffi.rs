@@ -2681,3 +2681,84 @@ unsafe extern "C" {
         deactivation_symbol: *const Value,
     ) -> *const Value;
 }
+
+/// .NOS のファイルの添付のデータを引いた結果（`LLVMRustNOSFindAttached`）。
+#[derive(Copy, Clone, PartialEq, Eq)]
+#[repr(C)]
+#[allow(dead_code)] // Variants constructed by C++.
+pub(crate) enum NOSLookup {
+    Found,
+    Missing,
+    Invalid,
+}
+
+/// .NOS の呼び出しの形の値（Nocturne の docs/nos.md の 3.5）。ファイルに書く番号は、C++ の側が Nocturne の
+/// common/nos.h から取る。
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[repr(C)]
+pub(crate) enum NOSShapeKind {
+    Void,
+    Bool,
+    S8,
+    U8,
+    S16,
+    U16,
+    S32,
+    U32,
+    I64,
+    Ptr,
+    I128,
+    F16,
+    BF16,
+    F32,
+    F64,
+    F128,
+    Vec,
+    AggFloat,
+    AggData,
+}
+
+#[derive(Copy, Clone, Debug)]
+#[repr(C)]
+pub(crate) struct NOSShapeValue {
+    pub kind: NOSShapeKind,
+    pub bytes: u64,
+    pub align: u64,
+}
+
+unsafe extern "C" {
+    pub(crate) fn LLVMRustNOSWriteAttachedObject(
+        TM: &TargetMachine,
+        Name: *const c_char,
+        NameLen: size_t,
+        Data: *const u8,
+        DataLen: size_t,
+        Out: &RustString,
+    ) -> bool;
+    pub(crate) fn LLVMRustNOSFindAttached(
+        Data: *const u8,
+        Len: size_t,
+        Name: *const c_char,
+        NameLen: size_t,
+        Offset: &mut size_t,
+        Size: &mut size_t,
+        Error: &RustString,
+    ) -> NOSLookup;
+    pub(crate) fn LLVMRustNOSImageName(
+        Data: *const u8,
+        Len: size_t,
+        Name: &RustString,
+        Error: &RustString,
+    ) -> bool;
+    pub(crate) fn LLVMRustNOSSetImport(Value: &Value, Library: *const c_char, LibraryLen: size_t);
+    pub(crate) fn LLVMRustNOSSetLibcallImports<'ll>(M: Module<'ll>);
+    pub(crate) fn LLVMRustNOSSetShape(
+        Fn: &Value,
+        Variadic: bool,
+        Wide: bool,
+        Result: *const NOSShapeValue,
+        Params: *const NOSShapeValue,
+        Count: size_t,
+    );
+    pub(crate) fn LLVMRustNOSForwardCFITypeId(Type: *const c_char, TypeLen: size_t) -> u64;
+}

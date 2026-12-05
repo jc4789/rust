@@ -475,6 +475,12 @@ pub(crate) fn add_module_flag_str<'ll>(
     }
 }
 
+pub(crate) fn set_dllexport_storage_class<'ll>(v: &'ll Value) {
+    unsafe {
+        LLVMSetDLLStorageClass(v, DLLStorageClass::DllExport);
+    }
+}
+
 pub(crate) fn set_dllimport_storage_class<'ll>(v: &'ll Value) {
     unsafe {
         LLVMSetDLLStorageClass(v, DLLStorageClass::DllImport);

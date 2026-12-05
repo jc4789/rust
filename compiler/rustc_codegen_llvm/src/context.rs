@@ -12,7 +12,7 @@ use rustc_codegen_ssa::traits::*;
 use rustc_data_structures::base_n::{ALPHANUMERIC_ONLY, ToBaseN};
 use rustc_data_structures::fx::FxHashMap;
 use rustc_data_structures::small_c_str::SmallCStr;
-use rustc_hir::def_id::DefId;
+use rustc_hir::def_id::{CrateNum, DefId};
 use rustc_middle::mono::CodegenUnit;
 use rustc_middle::ty::layout::{
     FnAbiError, FnAbiOfHelpers, FnAbiRequest, HasTypingEnv, LayoutError, LayoutOfHelpers,
@@ -27,8 +27,8 @@ use rustc_session::{PointerAuthSchema, Session};
 use rustc_span::{DUMMY_SP, Span, Symbol, bug, sym};
 use rustc_structures::CrateType;
 use rustc_target::spec::{
-    Arch, CfgAbi, Env, FramePointer, HasTargetSpec, Os, RelocModel, SmallDataThresholdSupport,
-    Target, TlsModel,
+    Arch, BinaryFormat, CfgAbi, Env, FramePointer, HasTargetSpec, NosSpace, Os, RelocModel,
+    SmallDataThresholdSupport, Target, TlsModel,
 };
 use smallvec::SmallVec;
 
@@ -97,6 +97,8 @@ pub(crate) struct FullCx<'ll, 'tcx> {
     pub scx: SimpleCx<'ll>,
     pub use_dll_storage_attrs: bool,
     pub tls_model: llvm::ThreadLocalMode,
+    /// .NOS：crate ごとの、その crate を持つ dylib のイメージの名前（`nos::import_library`）。
+    pub nos_libraries: RefCell<FxHashMap<CrateNum, Option<String>>>,
 
     pub codegen_unit: &'tcx CodegenUnit<'tcx>,
 
@@ -273,6 +275,12 @@ fn init_module<'ll, 'tcx>(tcx: TyCtxt<'tcx>, llcx: llvm::Context<'ll>, llmod: ll
         unsafe {
             llvm::LLVMRustSetModuleLargeDataThreshold(llmod, large_data_threshold);
         }
+    }
+
+    // .NOS のプロセスのコード：コンパイラーが出す libcall は中核のライブラリーから取り込む（Nocturne の
+    // docs/nocturne-clang-cli.md の 2.2）。
+    if sess.target.binary_format == BinaryFormat::Nos && sess.target.nos_space == NosSpace::Process {
+        unsafe { llvm::LLVMRustNOSSetLibcallImports(llmod) };
     }
 
     // If skipping the PLT is enabled, we need to add some module metadata
@@ -709,6 +717,7 @@ impl<'ll, 'tcx> CodegenCx<'ll, 'tcx> {
                 scx: SimpleCx::new(llmod, llcx, tcx.data_layout.pointer_size()),
                 use_dll_storage_attrs,
                 tls_model,
+                nos_libraries: Default::default(),
                 codegen_unit,
                 instances: Default::default(),
                 intrinsic_instances: Default::default(),
@@ -1044,6 +1053,10 @@ impl<'ll, 'tcx> MiscCodegenMethods<'tcx> for CodegenCx<'ll, 'tcx> {
                 } else {
                     let fty = self.type_variadic_func(&[], self.type_i32());
                     let llfn = self.declare_cfn(name, llvm::UnnamedAddr::Global, fty);
+                    if crate::nos::is_nos(self) {
+                        // std の関数で、中核のライブラリーの関数ではない。
+                        crate::nos::set_no_shape(llfn);
+                    }
                     let target_cpu = attributes::target_cpu_attr(self, self.sess());
                     attributes::apply_to_llfn(llfn, llvm::AttributePlace::Function, &[target_cpu]);
                     llfn
@@ -1085,6 +1098,9 @@ impl<'ll, 'tcx> MiscCodegenMethods<'tcx> for CodegenCx<'ll, 'tcx> {
                 llvm::AttributePlace::Function,
                 attributes::target_features_attr(self, self.tcx, vec![]).as_slice(),
             );
+            if let Some(encoding) = &self.sess().target.entry_cfi_encoding {
+                self.set_kcfi_type_metadata(llfn, crate::nos::type_id(encoding));
+            }
             Some(llfn)
         } else {
             // If the symbol already exists, it is an error: for example, the user wrote

@@ -146,6 +146,18 @@ pub(crate) fn get_fn<'ll, 'tcx>(cx: &CodegenCx<'ll, 'tcx>, instance: Instance<'t
             llvm::set_dllimport_storage_class(llfn);
         }
 
+        if crate::nos::is_nos(cx) {
+            let upstream = if is_generic {
+                instance.upstream_monomorphization(tcx)
+            } else {
+                (!instance_def_id.is_local() && !tcx.is_codegened_item(instance_def_id))
+                    .then_some(instance_def_id.krate)
+            };
+            if let Some(library) = crate::nos::import_library(cx, instance_def_id, upstream) {
+                crate::nos::set_import(llfn, &library);
+            }
+        }
+
         cx.assume_dso_local(llfn, true);
 
         llfn

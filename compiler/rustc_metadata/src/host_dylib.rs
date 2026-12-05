@@ -110,17 +110,6 @@ pub unsafe fn load_symbol_from_dylib<T: Copy>(
     unsafe { load_symbol(path, sym_name, |path| load_dylib(path, 5)) }
 }
 
-/// .NOS の proc-macro のイメージを、契約 NOS_PROC_MACRO_CONTRACT を名指す実装の読み込みで読む（Nocturne の
-/// docs/records/nos-20261127/sekkei.md の 2.10）。契約を提供しないイメージは読み込まず、宣言のシンボルは契約の
-/// プロバイダーのエクスポートから引く。
-#[cfg(target_os = "nocturne")]
-fn load_proc_macro_dylib(path: &Path) -> Result<libloading::Library, String> {
-    let (provider, major, minor) = rustc_session::NOS_PROC_MACRO_CONTRACT;
-    unsafe { libloading::os::nocturne::Library::with_contract(path, provider, major, minor) }
-        .map(Into::into)
-        .map_err(|err| format_dlopen_err(&err))
-}
-
 unsafe fn load_symbol<T: Copy>(
     path: &Path,
     sym_name: &str,
@@ -150,11 +139,7 @@ pub(crate) fn dlsym_proc_macros(
 
     unsafe {
         // FIXME(bjorn3) this depends on the unstable slice memory layout
-        #[cfg(not(target_os = "nocturne"))]
         let result = crate::load_symbol_from_dylib::<*const &[ProcMacroClient]>(path, &sym_name);
-        #[cfg(target_os = "nocturne")]
-        let result =
-            load_symbol::<*const &[ProcMacroClient]>(path, &sym_name, load_proc_macro_dylib);
         match result {
             Ok(result) => {
                 debug!("loaded dlsym proc_macros {} for symbol `{}`", path.display(), sym_name);

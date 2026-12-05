@@ -101,8 +101,8 @@ impl Target {
         );
         check_eq!(
             self.binary_format == BinaryFormat::Nos,
-            matches!(self.linker_flavor, LinkerFlavor::Nos(..)),
-            "`linker_flavor` は、`binary_format` が `nos` の時に限り `nos` か `nos-cc`（.NOS のオブジェクトを結ぶのは nos-link だけ）"
+            self.linker_flavor == LinkerFlavor::Nos,
+            "`linker_flavor` は、`binary_format` が `nos` の時に限り `nos`（.NOS のオブジェクトを結ぶのは nos-link だけ）"
         );
         // Nocturne の関数の呼び方（Nocturne の docs/nocturne-native-abi.md の §0）は、rustc が `os` で、LLVM が triple の
         // OS で選ぶ。二つが食い違うと、rustc が決めた引数の形と LLVM のレジスターの割り当てが合わない。
@@ -165,14 +165,7 @@ impl Target {
                             "mixing MSVC and non-MSVC linker flavors"
                         );
                     }
-                    LinkerFlavor::Nos(..) => {
-                        check_matches!(
-                            flavor,
-                            LinkerFlavor::Nos(..),
-                            "nos の linker flavor にほかの flavor の引数が混ざる"
-                        );
-                    }
-                    LinkerFlavor::EmCc | LinkerFlavor::Bpf | LinkerFlavor::Llbc => {
+                    LinkerFlavor::EmCc | LinkerFlavor::Bpf | LinkerFlavor::Llbc | LinkerFlavor::Nos => {
                         check_eq!(flavor, self.linker_flavor, "mixing different linker flavors")
                     }
                 }
@@ -196,7 +189,6 @@ impl Target {
                     LinkerFlavor::Gnu(Cc::Yes, lld) => check_noncc(LinkerFlavor::Gnu(Cc::No, lld))?,
                     LinkerFlavor::WasmLld(Cc::Yes) => check_noncc(LinkerFlavor::WasmLld(Cc::No))?,
                     LinkerFlavor::Unix(Cc::Yes) => check_noncc(LinkerFlavor::Unix(Cc::No))?,
-                    LinkerFlavor::Nos(Cc::Yes) => check_noncc(LinkerFlavor::Nos(Cc::No))?,
                     _ => {}
                 }
             }

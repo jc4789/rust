@@ -182,6 +182,11 @@ impl<'ll, 'tcx> CodegenCx<'ll, 'tcx> {
         );
         fn_abi.apply_attrs_llfn(self, llfn, instance);
 
+        let attrs = instance.map(|instance| self.tcx.codegen_instance_attrs(instance.def));
+        if crate::nos::is_nos(self) {
+            crate::nos::set_shape(self, llfn, fn_abi, attrs.as_deref());
+        }
+
         if self.tcx.sess.is_sanitizer_cfi_enabled() {
             if let Some(instance) = instance {
                 let mut typeids = FxIndexSet::default();
@@ -214,7 +219,11 @@ impl<'ll, 'tcx> CodegenCx<'ll, 'tcx> {
             }
         }
 
-        if self.tcx.sess.is_sanitizer_kcfi_enabled() {
+        if self.tcx.sess.target.forward_cfi {
+            if let Some(id) = crate::nos::forward_cfi_id(self, fn_abi, instance, attrs.as_deref()) {
+                self.set_kcfi_type_metadata(llfn, id);
+            }
+        } else if self.tcx.sess.is_sanitizer_kcfi_enabled() {
             // LLVM KCFI does not support multiple !kcfi_type attachments
             let mut options = kcfi::TypeIdOptions::empty();
             if self.tcx.sess.is_sanitizer_cfi_generalize_pointers_enabled() {
@@ -229,7 +238,7 @@ impl<'ll, 'tcx> CodegenCx<'ll, 'tcx> {
             } else {
                 kcfi::typeid_for_fnabi(self.tcx, fn_abi, options)
             };
-            self.set_kcfi_type_metadata(llfn, kcfi_typeid);
+            self.set_kcfi_type_metadata(llfn, kcfi_typeid.into());
         }
 
         llfn

@@ -20,6 +20,7 @@ use rustc_codegen_ssa::{CompiledModule, CompiledModules, CrateInfo, ModuleCodege
 use rustc_data_structures::profiling::SelfProfilerRef;
 use rustc_errors::{DiagCtxt, DiagCtxtHandle};
 use rustc_metadata::EncodedMetadata;
+use rustc_metadata::creader::MetadataLoaderDyn;
 use rustc_middle::dep_graph::{WorkProduct, WorkProductMap};
 use rustc_middle::ty::TyCtxt;
 use rustc_session::config::{OptLevel, OutputFilenames, PrintKind, PrintRequest};
@@ -183,6 +184,10 @@ impl LlvmCodegenBackend {
 impl CodegenBackend for LlvmCodegenBackend {
     fn name(&self) -> &'static str {
         "llvm"
+    }
+
+    fn metadata_loader(&self) -> Box<MetadataLoaderDyn> {
+        Box::new(crate::back::nos::LlvmMetadataLoader)
     }
 
     fn init(&mut self, sess: &EarlySession) -> CodegenBackendInit {

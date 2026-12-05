@@ -22,7 +22,7 @@ mod m68k;
 mod mips;
 mod mips64;
 mod msp430;
-mod nocturne;
+pub mod nocturne;
 mod nvptx64;
 mod powerpc;
 mod powerpc64;

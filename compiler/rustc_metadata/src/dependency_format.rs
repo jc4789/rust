@@ -100,7 +100,7 @@ fn calculate_type(tcx: TyCtxt<'_>, ty: CrateType) -> DependencyList {
             // `-Z staticlib-prefer-dynamic` for now. This may be merged into
             // `-C prefer-dynamic` in the future.
             CrateType::Dylib | CrateType::Cdylib | CrateType::Sdylib => {
-                if sess.opts.cg.prefer_dynamic { Linkage::Dynamic } else { Linkage::Static }
+                if sess.prefer_dynamic() { Linkage::Dynamic } else { Linkage::Static }
             }
             CrateType::StaticLib => {
                 if sess.opts.unstable_opts.staticlib_prefer_dynamic {
@@ -112,7 +112,7 @@ fn calculate_type(tcx: TyCtxt<'_>, ty: CrateType) -> DependencyList {
 
             // If the global prefer_dynamic switch is turned off, or the final
             // executable will be statically linked, prefer static crate linkage.
-            CrateType::Executable if !sess.opts.cg.prefer_dynamic || sess.crt_static(Some(ty)) => {
+            CrateType::Executable if !sess.prefer_dynamic() || sess.crt_static(Some(ty)) => {
                 Linkage::Static
             }
             CrateType::Executable => Linkage::Dynamic,
