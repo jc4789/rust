@@ -613,8 +613,19 @@ impl<'ll, 'tcx> IntrinsicCallBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
                     &[],
                     &[args[0].immediate(), args[1].immediate(), args[2].immediate()],
                 );
-                // Some targets have `memcmp` returning `i16`, but the intrinsic is always `i32`.
-                self.sext(cmp, self.type_ix(32))
+                // `memcmp` returns the target's `int` (`i16` on some targets, `i64` on Nocturne), but the
+                // intrinsic is always `i32`. Only the sign matters, so a wider result becomes -1, 0 or 1.
+                let i32_ty = self.type_ix(32);
+                if self.int_width(self.val_ty(cmp)).is_some_and(|width| width <= 32) {
+                    self.sext(cmp, i32_ty)
+                } else {
+                    let zero = self.const_null(self.val_ty(cmp));
+                    let above = self.icmp(IntPredicate::IntSGT, cmp, zero);
+                    let below = self.icmp(IntPredicate::IntSLT, cmp, zero);
+                    let above = self.zext(above, i32_ty);
+                    let below = self.zext(below, i32_ty);
+                    self.sub(above, below)
+                }
             }
 
             sym::black_box => {

@@ -3,23 +3,19 @@
 //! パニックは、頭に `n_unwind_exception` を置いた例外を `n_unwind_raise` で投げる。巻き戻しのコードは、記録と言語の
 //! 表だけを読んで捕まえるフレームを探す。Rust の関数の捕捉（`catch_unwind` の着地）はどの型も捕まえる項で、片付けも
 //! 型を持たないので、型を照らす関数は使われない。捕まえた時、着地の `rax` が例外のアドレスで、それが `cleanup` に届く。
+//! ほかのランタイムが Rust の例外を捕まえて捨てる時に呼ぶ関数は、イメージの表 LANGUAGES の項 `LANGUAGE` が持つ。
 
 use alloc::boxed::Box;
 use alloc::panicking::PanicPayload;
 use core::any::Any;
-use core::ptr;
 
 use unwind as uw;
 
-// 一つのプロセスに std がいくつもある時（std を静的に結んだイメージが複数ある時。例外はイメージをまたいで伝わる）、
-// この static のアドレスで、この std が投げた例外とほかの std が投げた例外を見分ける。
-static CANARY: u8 = 0;
-
-// 先頭の二つの欄（`n_unwind_exception` と `canary`）の並びは、ほかの版の std も読むので変えない。
+// Rust のランタイム（std と panic のランタイムを持つ rust.NLIB）は、一つの番地の空間に一つ（印 "Rust" の LANGUAGES の
+// 項を持つイメージは一つ：docs/nos.md の 3.8）。印が "Rust" の例外は、どれもこのランタイムが作った物である。
 #[repr(C)]
 struct Exception {
     header: uw::n_unwind_exception,
-    canary: *const u8,
     cause: Box<dyn Any + Send>,
 }
 
@@ -29,13 +25,7 @@ const NO_CATCHER: u32 = 1;
 
 pub(crate) fn panic(data: &mut dyn PanicPayload) -> u32 {
     let exception = Box::new(Exception {
-        header: uw::n_unwind_exception {
-            language: uw::N_UNWIND_LANGUAGE_RUST,
-            discard,
-            target: 0,
-            reserved: 0,
-        },
-        canary: &CANARY,
+        header: uw::n_unwind_exception { language: uw::N_UNWIND_LANGUAGE_RUST, target: 0 },
         cause: data.take_box(),
     });
     let exception = Box::into_raw(exception) as *mut uw::n_unwind_exception;
@@ -44,10 +34,15 @@ pub(crate) fn panic(data: &mut dyn PanicPayload) -> u32 {
     NO_CATCHER
 }
 
-/// ほかのランタイムのコードが、捕まえた Rust の例外を捨てる時に呼ぶ。Rust のパニックは投げ直されずに捨てられては
-/// ならないので、箱を壊してからプロセスを終える。
+/// Rust のランタイムの、表 LANGUAGES の項（コンパイラーが lang item `eh_language` を表の項にする）。
+#[lang = "eh_language"]
+static LANGUAGE: uw::nos_language = uw::nos_language { mark: uw::N_UNWIND_LANGUAGE_RUST, discard };
+
+/// ほかのランタイムのコードが、捕まえた Rust の例外を捨てる時に、巻き戻しのコードが呼ぶ。Rust のパニックは投げ直されずに
+/// 捨てられてはならないので、箱を壊してからプロセスを終える。
 unsafe extern "C" fn discard(exception: *mut uw::n_unwind_exception) {
-    // SAFETY: `discard` を持つ例外は、どれもこの std の `panic` が作った箱。
+    // SAFETY: 印 "Rust" の例外は、どれもこの番地の空間の一つの Rust のランタイムの `panic` が作った箱（印を持つ
+    // イメージは、一つの番地の空間に一つ）。
     let _: Box<Exception> = unsafe { Box::from_raw(exception as *mut Exception) };
     super::__rust_drop_panic();
 }
@@ -56,20 +51,11 @@ pub(crate) unsafe fn cleanup(ptr: *mut u8) -> Box<dyn Any + Send> {
     unsafe {
         let exception = ptr as *mut uw::n_unwind_exception;
         if (*exception).language != uw::N_UNWIND_LANGUAGE_RUST {
-            // ほかのランタイムの例外：捕まえた例外は捕まえたランタイムの物なので、`discard` で捨ててから終える。
-            ((*exception).discard)(exception);
+            // ほかのランタイムの例外：使い終わったので、投げたランタイムの捨てる関数で捨ててから終える。
+            uw::n_unwind_discard(exception);
             super::__rust_foreign_exception();
         }
 
-        let exception = exception.cast::<Exception>();
-        // ほかの std の例外かもしれないので、`canary` の欄だけを読む。
-        let canary = (&raw const (*exception).canary).read();
-        if !ptr::eq(canary, &CANARY) {
-            // ほかの std の例外。`discard` はその std の `__rust_drop_panic` を呼んで「投げ直すべき」という紛らわしい
-            // 文を出すので、呼ばずに外の例外として終える。
-            super::__rust_foreign_exception();
-        }
-
-        Box::from_raw(exception).cause
+        Box::from_raw(exception.cast::<Exception>()).cause
     }
 }

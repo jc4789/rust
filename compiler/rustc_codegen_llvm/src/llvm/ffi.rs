@@ -2752,6 +2752,7 @@ unsafe extern "C" {
     ) -> bool;
     pub(crate) fn LLVMRustNOSSetImport(Value: &Value, Library: *const c_char, LibraryLen: size_t);
     pub(crate) fn LLVMRustNOSSetLibcallImports<'ll>(M: Module<'ll>);
+    pub(crate) fn LLVMRustNOSSetTable(Global: &Value, Table: *const c_char, TableLen: size_t);
     pub(crate) fn LLVMRustNOSSetShape(
         Fn: &Value,
         Variadic: bool,

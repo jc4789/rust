@@ -42,8 +42,9 @@
 //! be more than welcome to accept such a change!
 
 #![cfg(feature = "unmangled-names")]
-// Windows and Cygwin already has builtins to do this.
-#![cfg(not(any(windows, target_os = "cygwin")))]
+// Windows and Cygwin already has builtins to do this. Nocturne はスタックの探りを関数の中に書く（target の
+// stack_probes が Inline）。
+#![cfg(not(any(windows, target_os = "cygwin", target_os = "nocturne")))]
 // We only define stack probing for these architectures today.
 #![cfg(any(target_arch = "x86_64", target_arch = "x86"))]
 

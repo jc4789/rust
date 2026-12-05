@@ -2939,6 +2939,7 @@ fn linker_with_args(
         self_contained_components.are_any_components_enabled(),
         &crate_info.target_cpu,
         codegen_backend,
+        crate_info.local_crate_name,
     );
     let link_output_kind = link_output_kind(sess, crate_type);
 

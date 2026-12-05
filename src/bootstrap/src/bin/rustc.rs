@@ -123,6 +123,14 @@ fn main() {
         cmd.arg("-Ztime-passes");
     }
 
+    // Nocturne：std の dylib は、std と panic のランタイムを持つ Rust のランタイムのイメージ rust（rust.NLIB。一つの
+    // 番地の空間に一つ：Nocturne の docs/nos.md の 3.8）。
+    if crate_name == Some("std")
+        && parse_value_from_args(&orig_args, "--target").is_some_and(|t| t.ends_with("-nocturne"))
+    {
+        cmd.arg("-Clink-arg=--name=rust");
+    }
+
     // Print backtrace in case of ICE
     if env::var("RUSTC_BACKTRACE_ON_ICE").is_ok() && env::var("RUST_BACKTRACE").is_err() {
         cmd.env("RUST_BACKTRACE", "1");

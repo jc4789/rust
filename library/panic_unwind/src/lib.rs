@@ -23,6 +23,7 @@
 #![feature(rustc_attrs)]
 #![panic_runtime]
 #![feature(panic_runtime)]
+#![cfg_attr(target_os = "nocturne", feature(lang_items))]
 #![allow(internal_features)]
 #![allow(unused_features)]
 #![warn(unreachable_pub)]

@@ -150,6 +150,14 @@ fn provider(cx: &CodegenCx<'_, '_>, krate: CrateNum) -> Option<String> {
     }
 }
 
+/// 言語のランタイムの項（lang item `eh_language` の static）を、イメージの表 LANGUAGES の項にする（docs/nos.md の
+/// 3.8）。どこからも指されないので、消えないように印を付ける。
+pub(crate) fn set_language<'ll>(cx: &CodegenCx<'ll, '_>, global: &'ll Value) {
+    let table = "LANGUAGES";
+    unsafe { llvm::LLVMRustNOSSetTable(global, table.as_ptr().cast(), table.len()) };
+    cx.add_compiler_used_global(global);
+}
+
 /// 宣言 `value` を、ライブラリー `library` からのインポートにする。
 pub(crate) fn set_import(value: &Value, library: &str) {
     unsafe { llvm::LLVMRustNOSSetImport(value, library.as_ptr().cast(), library.len()) };

@@ -49,6 +49,9 @@ impl<'tcx> PreDefineCodegenMethods<'tcx> for CodegenCx<'_, 'tcx> {
         // スレッドごとのデータはエクスポートにならない（docs/nos.md の 3.6）：ほかのイメージは TLS の shim で読む。
         let exportable = !attrs.flags.contains(CodegenFnAttrFlags::THREAD_LOCAL);
         self.set_visibility(g, linkage, visibility, exportable);
+        if crate::nos::is_nos(self) && self.tcx.lang_items().eh_language() == Some(def_id) {
+            crate::nos::set_language(self, g);
+        }
 
         self.assume_dso_local(g, false);
 

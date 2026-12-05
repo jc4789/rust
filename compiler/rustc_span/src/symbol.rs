@@ -901,6 +901,7 @@ symbols! {
         edition_panic,
         effective_target_features,
         effects,
+        eh_language,
         eh_personality,
         eii,
         eii_declaration,

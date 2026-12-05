@@ -122,6 +122,13 @@ extern "C" void LLVMRustNOSSetImport(LLVMValueRef Value, const char *Library,
                     StringRef(Library, LibraryLen));
 }
 
+/// 定数 Global を、イメージの表 Table の項にする（docs/nos.md の 3.7）。
+extern "C" void LLVMRustNOSSetTable(LLVMValueRef Global, const char *Table,
+                                    size_t TableLen) {
+  nos::setAttribute(*cast<GlobalObject>(unwrap(Global)), nos::TableAttr,
+                    StringRef(Table, TableLen));
+}
+
 /// コンパイラーが出す libcall と中核のライブラリーの関数を、中核のライブラリーからインポートする（Nocturne の
 /// docs/nocturne-clang-cli.md の 2.2）。
 extern "C" void LLVMRustNOSSetLibcallImports(LLVMModuleRef M) {

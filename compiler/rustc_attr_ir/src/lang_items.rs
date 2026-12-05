@@ -352,6 +352,9 @@ language_item_table! {
     Start,                   sym::start,               start_fn,                   Target::Fn,             GenericRequirement::Exact(1);
 
     EhPersonality,           sym::eh_personality,      eh_personality,             Target::Fn,             GenericRequirement::None;
+    // 言語のランタイムの項（印と、ほかのランタイムが捕まえた例外を捨てる関数）。.NOS では、イメージの表 LANGUAGES の項に
+    // する（Nocturne の docs/nos.md の 3.8）。
+    EhLanguage,              sym::eh_language,         eh_language,                Target::Static,         GenericRequirement::None;
 
     // Profiling markers for move/copy operations (used by -Z annotate-moves)
     CompilerMove,            sym::compiler_move,       compiler_move_fn,           Target::Fn,             GenericRequirement::Exact(2);

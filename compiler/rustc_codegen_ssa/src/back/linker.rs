@@ -14,7 +14,7 @@ use rustc_middle::middle::exported_symbols::{
 use rustc_middle::ty::{SymbolName, TyCtxt};
 use rustc_session::Session;
 use rustc_session::config::{self, DebugInfo, LinkerPluginLto, Lto, OptLevel, Strip};
-use rustc_span::bug;
+use rustc_span::{Symbol, bug};
 use rustc_structures::CrateType;
 use rustc_target::spec::{
     Arch, BinaryFormat, Cc, CfgAbi, LinkOutputKind, LinkerFlavor, Lld, NosSpace, Os,
@@ -56,6 +56,7 @@ pub(crate) fn get_linker<'a>(
     self_contained: bool,
     target_cpu: &'a str,
     codegen_backend: &'static str,
+    crate_name: Symbol,
 ) -> Box<dyn Linker + 'a> {
     let msvc_tool = find_msvc_tools::find_tool(sess.target.arch.desc(), "link.exe");
 
@@ -162,7 +163,7 @@ pub(crate) fn get_linker<'a>(
         LinkerFlavor::Bpf => Box::new(BpfLinker { cmd, sess }) as Box<dyn Linker>,
         LinkerFlavor::Llbc => Box::new(LlbcLinker { cmd, sess }) as Box<dyn Linker>,
         LinkerFlavor::Nos => {
-            Box::new(NosLinker { cmd, sess, search_dirs: Vec::new() }) as Box<dyn Linker>
+            Box::new(NosLinker { cmd, sess, crate_name, search_dirs: Vec::new() }) as Box<dyn Linker>
         }
     }
 }
@@ -1977,6 +1978,8 @@ impl<'a> Linker for BpfLinker<'a> {
 struct NosLinker<'a> {
     cmd: Command,
     sess: &'a Session,
+    /// イメージの名前の既定（ほかのイメージがインポートする名前）。`-Clink-arg=--name=` で変える。
+    crate_name: Symbol,
     /// 名前で引くライブラリーを探すフォルダー（`-L`）。nos-link はフォルダーを探さないので、rustc が完全なパスにする。
     search_dirs: Vec<PathBuf>,
 }
@@ -2023,7 +2026,9 @@ impl<'a> Linker for NosLinker<'a> {
             (NosSpace::Kernel, true) => "driver",
         };
         self.link_arg(format!("--kind={kind}"));
-        if !library {
+        self.link_arg(format!("--name={}", self.crate_name));
+        // 入口を持たないのは、プロセスのライブラリーだけ（docs/nos.md の 3.1）。
+        if kind != "library" {
             let entry = format!("--entry={}", self.sess.target.entry_name);
             self.link_arg(entry);
         }
