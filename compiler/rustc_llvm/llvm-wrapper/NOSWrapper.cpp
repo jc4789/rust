@@ -12,6 +12,7 @@
 #include "llvm/IR/Metadata.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/NOSAttributes.h"
+#include "llvm/MC/MCSectionNOS.h"
 #include "llvm/Object/NOS.h"
 #include "llvm/Support/Error.h"
 #include "llvm/Target/TargetMachine.h"
@@ -129,12 +130,18 @@ extern "C" void LLVMRustNOSSetTable(LLVMValueRef Global, const char *Table,
                     StringRef(Table, TableLen));
 }
 
+/// Name が表の塊になれる表の名前か（docs/nos.md の 5.3）。語彙は読み手（common/nos_read.h）の表の規則で、LLVM の .NOS の
+/// 出力が表の塊を作る時と同じ NOS::chunkTable で引く。
+extern "C" bool LLVMRustNOSIsTable(const char *Name, size_t NameLen) {
+  return NOS::chunkTable(StringRef(Name, NameLen)) != 0;
+}
+
 /// コンパイラーが出す libcall と中核のライブラリーの関数を、中核のライブラリーからインポートする（Nocturne の
 /// docs/nocturne-clang-cli.md の 2.2）。
-extern "C" void LLVMRustNOSSetLibcallImports(LLVMModuleRef M) {
+extern "C" void LLVMRustNOSSetLibcallImports(LLVMModuleRef M, const char *Library, size_t LibraryLen) {
   Module &Mod = *unwrap(M);
   Mod.addModuleFlag(Module::Error, nos::LibcallImportsFlag,
-                    MDString::get(Mod.getContext(), nos::CoreLibrary));
+                    MDString::get(Mod.getContext(), StringRef(Library, LibraryLen)));
 }
 
 /// 呼び出しの形の印の値（docs/nos.md の 3.5）。rustc の側の名前で、印の番号は common/nos.h の物にする。

@@ -1991,7 +1991,14 @@ impl<'a> NosLinker<'a> {
         } else {
             format!("{}{name}{}", self.sess.target.dll_prefix, self.sess.target.dll_suffix)
         };
-        match self.search_dirs.iter().map(|dir| dir.join(&file)).find(|path| path.is_file()) {
+        // native のライブラリーは -L の include_path より先に来る：コマンドの行の -L からも引く
+        let cli: Vec<PathBuf> = self
+            .sess
+            .target_filesearch()
+            .cli_search_paths(rustc_session::search_paths::PathKind::Native)
+            .map(|p| p.dir.to_path_buf())
+            .collect();
+        match self.search_dirs.iter().chain(cli.iter()).map(|dir| dir.join(&file)).find(|path| path.is_file()) {
             Some(path) => {
                 self.link_arg(path);
             }

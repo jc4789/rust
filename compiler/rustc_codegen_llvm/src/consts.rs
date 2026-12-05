@@ -577,7 +577,16 @@ impl<'ll> CodegenCx<'ll, '_> {
             }
         }
 
-        base::set_link_section(g, attrs);
+        // .NOS：link_section の名が表の塊になれる表の名（docs/nos.md の 5.3：表の種類の名前を小文字にした物）なら、その表の
+        // 塊にする（clang の [[nocturne::table]] と同じ）。ほかの名は塊の名。
+        if self.tcx.sess.target.binary_format == rustc_target::spec::BinaryFormat::Nos
+            && let Some(section) = attrs.link_section
+            && crate::nos::is_table(section.as_str())
+        {
+            crate::nos::set_table(g, section.as_str());
+        } else {
+            base::set_link_section(g, attrs);
+        }
         base::set_variable_sanitizer_attrs(g, attrs);
 
         if let Some(ignorelist) = &self.sanitizer_ignorelist {

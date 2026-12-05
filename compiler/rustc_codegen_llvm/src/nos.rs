@@ -153,12 +153,21 @@ fn provider(cx: &CodegenCx<'_, '_>, krate: CrateNum) -> Option<String> {
 /// 言語のランタイムの項（lang item `eh_language` の static）を、イメージの表 LANGUAGES の項にする（docs/nos.md の
 /// 3.8）。どこからも指されないので、消えないように印を付ける。
 pub(crate) fn set_language<'ll>(cx: &CodegenCx<'ll, '_>, global: &'ll Value) {
-    let table = "LANGUAGES";
-    unsafe { llvm::LLVMRustNOSSetTable(global, table.as_ptr().cast(), table.len()) };
+    set_table(global, "languages");
     cx.add_compiler_used_global(global);
 }
 
 /// 宣言 `value` を、ライブラリー `library` からのインポートにする。
 pub(crate) fn set_import(value: &Value, library: &str) {
     unsafe { llvm::LLVMRustNOSSetImport(value, library.as_ptr().cast(), library.len()) };
+}
+
+/// 名前 `table` のイメージの表の塊にする（clang の [[nocturne::table]]）。
+pub(crate) fn set_table(global: &Value, table: &str) {
+    unsafe { llvm::LLVMRustNOSSetTable(global, table.as_ptr().cast(), table.len()) };
+}
+
+/// `name` が表の塊になれる表の名前か（docs/nos.md の 5.3）。
+pub(crate) fn is_table(name: &str) -> bool {
+    unsafe { llvm::LLVMRustNOSIsTable(name.as_ptr().cast(), name.len()) }
 }

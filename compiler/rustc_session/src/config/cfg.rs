@@ -241,6 +241,10 @@ pub(crate) fn default_configuration(sess: &Session) -> Cfg {
         }
         ins_str!(sym::sanitize, &s.to_string());
     }
+    // 前向きの CFI を ABI に持つ target は、KCFI の照合を全部の間接呼び出しに置く：KCFI に合わせるコードもそれを知る
+    if sess.target.forward_cfi && !sess.sanitizers().contains(SanitizerSet::KCFI) {
+        ins_sym!(sym::sanitize, sym::kcfi);
+    }
 
     if sess.is_sanitizer_cfi_generalize_pointers_enabled() {
         ins_none!(sym::sanitizer_cfi_generalize_pointers);

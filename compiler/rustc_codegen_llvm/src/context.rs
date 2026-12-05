@@ -278,9 +278,15 @@ fn init_module<'ll, 'tcx>(tcx: TyCtxt<'tcx>, llcx: llvm::Context<'ll>, llmod: ll
     }
 
     // .NOS のプロセスのコード：コンパイラーが出す libcall は中核のライブラリーから取り込む（Nocturne の
-    // docs/nocturne-clang-cli.md の 2.2）。
-    if sess.target.binary_format == BinaryFormat::Nos && sess.target.nos_space == NosSpace::Process {
-        unsafe { llvm::LLVMRustNOSSetLibcallImports(llmod) };
+    // docs/nocturne-clang-cli.md の 2.2）。ドライバーは compiler_builtins（mem の関数を含む）を自分のイメージに持つ。
+    if sess.target.binary_format == BinaryFormat::Nos {
+        let library = match sess.target.nos_space {
+            NosSpace::Process => Some("core"),
+            _ => None,
+        };
+        if let Some(library) = library {
+            unsafe { llvm::LLVMRustNOSSetLibcallImports(llmod, library.as_ptr().cast(), library.len()) };
+        }
     }
 
     // If skipping the PLT is enabled, we need to add some module metadata

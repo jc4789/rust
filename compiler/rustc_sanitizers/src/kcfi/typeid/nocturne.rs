@@ -232,6 +232,10 @@ impl<'tcx> Encoder<'tcx> {
                     })
                     .find(|&field| !self.is_zst(field));
                 match field {
+                    // 整数一つを包む構造体は C の列挙の写し（scripts/rustbind.py の newtype）：C と同じく名前で
+                    Some(field) if adt.is_struct() && matches!(field.kind(), ty::Int(_) | ty::Uint(_)) => {
+                        CType::Named(self.tcx.item_name(adt.did()).to_string())
+                    }
                     Some(field) => self.c_type(field),
                     None => CType::Basic("void"),
                 }

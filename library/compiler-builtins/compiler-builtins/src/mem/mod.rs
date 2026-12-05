@@ -48,7 +48,7 @@ intrinsics! {
     #[mem_builtin]
     #[allow(suspicious_runtime_symbol_definitions)]
     pub unsafe extern "C" fn memcmp(s1: *const u8, s2: *const u8, n: usize) -> core::ffi::c_int {
-        impls::compare_bytes(s1, s2, n)
+        impls::compare_bytes(s1, s2, n) as core::ffi::c_int
     }
 
     #[mem_builtin]

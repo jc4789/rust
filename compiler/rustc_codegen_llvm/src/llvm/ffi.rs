@@ -2751,8 +2751,9 @@ unsafe extern "C" {
         Error: &RustString,
     ) -> bool;
     pub(crate) fn LLVMRustNOSSetImport(Value: &Value, Library: *const c_char, LibraryLen: size_t);
-    pub(crate) fn LLVMRustNOSSetLibcallImports<'ll>(M: Module<'ll>);
+    pub(crate) fn LLVMRustNOSSetLibcallImports<'ll>(M: Module<'ll>, Library: *const c_char, LibraryLen: size_t);
     pub(crate) fn LLVMRustNOSSetTable(Global: &Value, Table: *const c_char, TableLen: size_t);
+    pub(crate) fn LLVMRustNOSIsTable(Name: *const c_char, NameLen: size_t) -> bool;
     pub(crate) fn LLVMRustNOSSetShape(
         Fn: &Value,
         Variadic: bool,

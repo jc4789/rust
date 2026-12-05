@@ -181,6 +181,10 @@ pub type c_ssize_t = isize;
 
 mod c_int_definition {
     crate::cfg_select! {
+        target_os = "nocturne" => {
+            pub(super) type c_int = i64;
+            pub(super) type c_uint = u64;
+        }
         any(target_arch = "avr", target_arch = "msp430") => {
             pub(super) type c_int = i16;
             pub(super) type c_uint = u16;
