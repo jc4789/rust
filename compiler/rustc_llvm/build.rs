@@ -436,7 +436,11 @@ fn main() {
             };
 
         let kind = if name.starts_with("LLVM") {
-            llvm_kind
+            if target.contains("nocturne") && llvm_kind == "static" {
+                "static:-bundle"
+            } else {
+                llvm_kind
+            }
         } else if is_static {
             "static"
         } else {
@@ -490,13 +494,14 @@ fn main() {
     let llvm_static_stdcpp = tracked_env_var_os("LLVM_STATIC_STDCPP");
     let llvm_use_libcxx = tracked_env_var_os("LLVM_USE_LIBCXX");
 
-    let stdcppname = if target.contains("openbsd")
+    let stdcppname = if target.contains("nocturne") {
+        "cxx"
+    } else if target.contains("openbsd")
         || target.contains("darwin")
         || target.contains("freebsd")
         || target.contains("windows-gnullvm")
         || target.contains("aix")
         || target.contains("ohos")
-        || target.contains("nocturne")
     {
         "c++"
     } else if target.contains("netbsd") && llvm_static_stdcpp.is_some() {

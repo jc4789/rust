@@ -555,16 +555,20 @@ impl<'ll, 'tcx> IntrinsicCallBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
                     _ => bug!(),
                 };
 
+                let mut values = args.iter().map(|arg| arg.immediate()).collect::<Vec<_>>();
                 let params: &[&'ll Type] = match name {
-                    sym::powi => &[llty, self.type_i32()],
+                    // `llvm.powi` の指数は的の C の `int` でなければならない（LLVM は `__powidf2(double, int)` の
+                    // 呼び出しにする）。Rust の指数は `i32` なので、`int` の広い的（Nocturne の `int` は 64 bit）では
+                    // 符号を保って広げる。
+                    sym::powi => {
+                        let int = self.type_int();
+                        values[1] = self.intcast(values[1], int, true);
+                        &[llty, int]
+                    }
                     _ => &[llty],
                 };
 
-                self.call_intrinsic(
-                    llvm_name,
-                    params,
-                    &args.iter().map(|arg| arg.immediate()).collect::<Vec<_>>(),
-                )
+                self.call_intrinsic(llvm_name, params, &values)
             }
 
             sym::raw_eq => {
@@ -665,7 +669,7 @@ impl<'ll, 'tcx> IntrinsicCallBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
                 // must be obeyed by the GPU runtime.
                 // When multiple of these global variables are used by a kernel, the maximum alignment is taken.
                 // See https://github.com/llvm/llvm-project/blob/a271d07488a85ce677674bbe8101b10efff58c95/llvm/lib/Target/AMDGPU/AMDGPULowerModuleLDSPass.cpp#L821
-                let alignment = self.align_of(*inner_ty).bytes() as u32;
+                let alignment = self.align_of(*inner_ty).bytes() as libc::c_uint;
                 unsafe {
                     // FIXME Workaround the above issue by taking maximum alignment if the global existed
                     if tcx.sess.target.arch == Arch::Nvptx64 {

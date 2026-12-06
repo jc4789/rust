@@ -96,7 +96,7 @@ impl ToLlvmBool for bool {
 /// Rust-side enum explicitly.
 #[repr(transparent)]
 pub(crate) struct RawEnum<T> {
-    value: u32,
+    value: c_uint,
     /// We don't own or consume a `T`, but we can produce one.
     _rust_side_type: PhantomData<fn() -> T>,
 }
@@ -108,7 +108,8 @@ impl<T: TryFrom<u32>> RawEnum<T> {
         T::Error: Debug,
     {
         // If this fails, the Rust-side enum is out of sync with LLVM's enum.
-        T::try_from(self.value).expect("enum value returned by LLVM should be known")
+        let value = u32::try_from(self.value).expect("enum value returned by LLVM should fit in u32");
+        T::try_from(value).expect("enum value returned by LLVM should be known")
     }
 }
 
@@ -777,7 +778,7 @@ pub(crate) mod debuginfo {
         /// assertions in `RustWrapper.cpp` used by `fromRust(LLVMDIFlags)`.
         #[repr(transparent)]
         #[derive(Clone, Copy, Default)]
-        pub(crate) struct DIFlags: u32 {
+        pub(crate) struct DIFlags: libc::c_uint {
             const FlagZero                = 0;
             const FlagPrivate             = 1;
             const FlagProtected           = 2;
@@ -1033,7 +1034,7 @@ unsafe extern "C" {
         Name: *const c_char,
         Val: &'ll Value,
     );
-    pub(crate) fn LLVMReplaceMDNodeOperandWith(Val: &Value, index: u32, replacement: &Metadata);
+    pub(crate) fn LLVMReplaceMDNodeOperandWith(Val: &Value, index: c_uint, replacement: &Metadata);
 
     // Operations on scalar constants
     pub(crate) fn LLVMConstInt(IntTy: &Type, N: c_ulonglong, SignExtend: Bool) -> &Value;
@@ -1989,7 +1990,7 @@ unsafe extern "C" {
     ) -> &'ll Metadata;
 }
 
-#[link(name = "llvm-wrapper", kind = "static")]
+#[cfg_attr(not(target_os = "nocturne"), link(name = "llvm-wrapper", kind = "static"))]
 unsafe extern "C" {
     pub(crate) fn LLVMRustInstallErrorHandlers();
     pub(crate) fn LLVMRustDisableSystemDialogsOnCrash();
@@ -2754,6 +2755,7 @@ unsafe extern "C" {
     pub(crate) fn LLVMRustNOSSetLibcallImports<'ll>(M: Module<'ll>, Library: *const c_char, LibraryLen: size_t);
     pub(crate) fn LLVMRustNOSSetTable(Global: &Value, Table: *const c_char, TableLen: size_t);
     pub(crate) fn LLVMRustNOSIsTable(Name: *const c_char, NameLen: size_t) -> bool;
+    pub(crate) fn LLVMRustNOSSetAssumes(Fn: &Value, Features: *const c_char, FeaturesLen: size_t);
     pub(crate) fn LLVMRustNOSSetShape(
         Fn: &Value,
         Variadic: bool,

@@ -202,7 +202,7 @@ impl<'ll, 'tcx> DebugInfoBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
                 linkage_name.as_ptr(),
                 linkage_name.len(),
                 file_metadata,
-                loc.line,
+                loc.line as c_uint,
                 function_type_metadata,
                 flags,
                 spflags & !DISPFlags::SPFlagDefinition,
@@ -219,9 +219,9 @@ impl<'ll, 'tcx> DebugInfoBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
                 linkage_name.as_ptr(),
                 linkage_name.len(),
                 file_metadata,
-                loc.line,
+                loc.line as c_uint,
                 function_type_metadata,
-                scope_line,
+                scope_line as c_uint,
                 flags,
                 spflags,
                 maybe_definition_llfn,
@@ -386,8 +386,8 @@ impl<'ll, 'tcx> DebugInfoBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
                 DIB(self),
                 parent_scope,
                 file_metadata,
-                loc.line,
-                loc.col,
+                loc.line as c_uint,
+                loc.col as c_uint,
             )
         }
     }
@@ -397,7 +397,7 @@ impl<'ll, 'tcx> DebugInfoBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
         loc: &'ll DILocation,
         discriminator: u32,
     ) -> Option<&'ll DILocation> {
-        unsafe { llvm::LLVMRustDILocationCloneWithBaseDiscriminator(loc, discriminator) }
+        unsafe { llvm::LLVMRustDILocationCloneWithBaseDiscriminator(loc, discriminator as c_uint) }
     }
 
     fn dbg_loc(
@@ -413,7 +413,7 @@ impl<'ll, 'tcx> DebugInfoBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
             (line, col)
         };
 
-        unsafe { llvm::LLVMDIBuilderCreateDebugLocation(self.llcx, line, col, scope, inlined_at) }
+        unsafe { llvm::LLVMDIBuilderCreateDebugLocation(self.llcx, line as c_uint, col as c_uint, scope, inlined_at) }
     }
 
     fn extend_scope_to_file(
@@ -452,7 +452,7 @@ impl<'ll, 'tcx> DebugInfoBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
                     name.len(),
                     arg_index as c_uint,
                     file_metadata,
-                    loc.line,
+                    loc.line as c_uint,
                     type_metadata,
                     llvm::Bool::TRUE, // (preserve descriptor during optimizations)
                     DIFlags::FlagZero,
@@ -465,7 +465,7 @@ impl<'ll, 'tcx> DebugInfoBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
                     name.as_ptr(),
                     name.len(),
                     file_metadata,
-                    loc.line,
+                    loc.line as c_uint,
                     type_metadata,
                     llvm::Bool::TRUE, // (preserve descriptor during optimizations)
                     DIFlags::FlagZero,
@@ -694,14 +694,14 @@ impl<'ll> CodegenCx<'ll, '_> {
 
                 (file, line, col)
             }
-            Err(file) => (file, UNKNOWN_LINE_NUMBER, UNKNOWN_COLUMN_NUMBER),
+            Err(file) => (file, UNKNOWN_LINE_NUMBER as u32, UNKNOWN_COLUMN_NUMBER as u32),
         };
 
         // For MSVC, omit the column number.
         // Otherwise, emit it. This mimics clang behaviour.
         // See discussion in https://github.com/rust-lang/rust/issues/42921
         if self.sess().target.is_like_msvc {
-            DebugLoc { file, line, col: UNKNOWN_COLUMN_NUMBER }
+            DebugLoc { file, line, col: UNKNOWN_COLUMN_NUMBER as u32 }
         } else {
             DebugLoc { file, line, col }
         }

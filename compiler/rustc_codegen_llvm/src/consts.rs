@@ -332,8 +332,8 @@ impl<'ll> CodegenCx<'ll, '_> {
                 // Upgrade the alignment in cases where the same constant is used with different
                 // alignment requirements
                 let llalign = align.bytes() as u32;
-                if llalign > llvm::LLVMGetAlignment(gv) {
-                    llvm::LLVMSetAlignment(gv, llalign);
+                if (llalign as libc::c_uint) > llvm::LLVMGetAlignment(gv) {
+                    llvm::LLVMSetAlignment(gv, llalign as libc::c_uint);
                 }
             }
             return gv;

@@ -58,10 +58,10 @@ unsafe fn configure_llvm(sess: &EarlySession) {
         let expected_version = llvm::LLVMRustVersionMajor();
         if llvm_major != expected_version {
             sess.dcx().emit_fatal(diagnostics::LlvmVersionMismatch {
-                expected_version,
-                llvm_major,
-                llvm_minor,
-                llvm_patch,
+                expected_version: expected_version as libc::c_uint,
+                llvm_major: llvm_major as libc::c_uint,
+                llvm_minor: llvm_minor as libc::c_uint,
+                llvm_patch: llvm_patch as libc::c_uint,
                 dll_loc: &match rustc_session::filesearch::dll_path(llvm::LLVMGetVersion as *mut _)
                 {
                     Ok(path) => format!(" at {}", path.display()),
@@ -471,7 +471,7 @@ pub(crate) fn get_version() -> (u32, u32, u32) {
     let mut llvm_minor = 0;
     let mut llvm_patch = 0;
     llvm::LLVMGetVersion(&mut llvm_major, &mut llvm_minor, &mut llvm_patch);
-    (llvm_major, llvm_minor, llvm_patch)
+    (llvm_major as u32, llvm_minor as u32, llvm_patch as u32)
 }
 
 /// The LLVM target triple to use for the session's target.

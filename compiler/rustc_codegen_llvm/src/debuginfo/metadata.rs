@@ -867,7 +867,7 @@ fn create_basic_type<'ll, 'tcx>(
     cx: &CodegenCx<'ll, 'tcx>,
     name: &str,
     size: Size,
-    encoding: u32,
+    encoding: c_uint,
 ) -> &'ll DIBasicType {
     unsafe {
         llvm::LLVMDIBuilderCreateBasicType(
@@ -1049,7 +1049,7 @@ fn create_member_type<'ll, 'tcx>(
     owner: &'ll DIScope,
     name: &str,
     file_metadata: &'ll DIType,
-    line_number: u32,
+    line_number: c_uint,
     layout: TyAndLayout<'tcx>,
     offset: Size,
     flags: DIFlags,
@@ -1851,7 +1851,7 @@ pub(crate) fn extend_scope_to_file<'ll>(
             DIB(cx),
             scope_metadata,
             file_metadata,
-            /* Discriminator (default) */ 0u32,
+            /* Discriminator (default) */ 0,
         )
     }
 }
@@ -1878,7 +1878,7 @@ pub(crate) fn file_metadata_from_def_id<'ll>(
         && !span.is_dummy()
     {
         let loc = cx.lookup_debug_loc(span.lo());
-        (file_metadata(cx, &loc.file), loc.line)
+        (file_metadata(cx, &loc.file), loc.line as c_uint)
     } else {
         (unknown_file_metadata(cx), UNKNOWN_LINE_NUMBER)
     }

@@ -6,6 +6,7 @@
 #include "llvm-c/TargetMachine.h"
 
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/GlobalVariable.h"
 #include "llvm/IR/LegacyPassManager.h"
@@ -140,8 +141,47 @@ extern "C" bool LLVMRustNOSIsTable(const char *Name, size_t NameLen) {
 /// docs/nocturne-clang-cli.md の 2.2）。
 extern "C" void LLVMRustNOSSetLibcallImports(LLVMModuleRef M, const char *Library, size_t LibraryLen) {
   Module &Mod = *unwrap(M);
+  LLVMContext &Ctx = Mod.getContext();
+  StringRef Lib(Library, LibraryLen);
   Mod.addModuleFlag(Module::Error, nos::LibcallImportsFlag,
-                    MDString::get(Mod.getContext(), StringRef(Library, LibraryLen)));
+                    MDString::get(Ctx, Lib));
+  // core.NLIB が持つのは mem* と compiler-rt の組み込み関数（__*）だけで、
+  // LLVM バックエンドが frem や数学 intrinsic から下げる ISO C の数学関数は c.NLIB にある。
+  // Clang が <math.h> から残す nocturne-declared-imports と同じ仕組みで c へ振り分ける。
+  if (Lib == "core") {
+    static constexpr const char *CMathLibcalls[] = {
+        "acos", "acosf", "acosl", "asin", "asinf", "asinl",
+        "atan", "atanf", "atanl", "atan2", "atan2f", "atan2l",
+        "cbrt", "cbrtf", "cbrtl", "ceil", "ceilf", "ceill",
+        "copysign", "copysignf", "copysignl", "cos", "cosf", "cosl",
+        "cosh", "coshf", "coshl", "erf", "erff", "erfl",
+        "erfc", "erfcf", "erfcl", "exp", "expf", "expl",
+        "exp2", "exp2f", "exp2l", "expm1", "expm1f", "expm1l",
+        "fabs", "fabsf", "fabsl", "fdim", "fdimf", "fdiml",
+        "floor", "floorf", "floorl", "fma", "fmaf", "fmal",
+        "fmax", "fmaxf", "fmaxl", "fmin", "fminf", "fminl",
+        "fmod", "fmodf", "fmodl", "frexp", "frexpf", "frexpl",
+        "hypot", "hypotf", "hypotl", "ilogb", "ilogbf", "ilogbl",
+        "ldexp", "ldexpf", "ldexpl", "lgamma", "lgammaf", "lgammal",
+        "llrint", "llrintf", "llrintl", "llround", "llroundf", "llroundl",
+        "log", "logf", "logl", "log10", "log10f", "log10l",
+        "log1p", "log1pf", "log1pl", "log2", "log2f", "log2l",
+        "logb", "logbf", "logbl", "lrint", "lrintf", "lrintl",
+        "lround", "lroundf", "lroundl", "modf", "modff", "modfl",
+        "nearbyint", "nearbyintf", "nearbyintl", "nextafter", "nextafterf", "nextafterl",
+        "pow", "powf", "powl", "remainder", "remainderf", "remainderl",
+        "remquo", "remquof", "remquol", "rint", "rintf", "rintl",
+        "round", "roundf", "roundl", "scalbln", "scalblnf", "scalblnl",
+        "scalbn", "scalbnf", "scalbnl", "sin", "sinf", "sinl",
+        "sinh", "sinhf", "sinhl", "sqrt", "sqrtf", "sqrtl",
+        "tan", "tanf", "tanl", "tanh", "tanhf", "tanhl",
+        "tgamma", "tgammaf", "tgammal", "trunc", "truncf", "truncl",
+    };
+    NamedMDNode *DI = Mod.getOrInsertNamedMetadata(nos::DeclaredImportsMetadata);
+    Metadata *LibC = MDString::get(Ctx, "c");
+    for (const char *Name : CMathLibcalls)
+      DI->addOperand(MDNode::get(Ctx, {MDString::get(Ctx, Name), LibC}));
+  }
 }
 
 /// 呼び出しの形の印の値（docs/nos.md の 3.5）。rustc の側の名前で、印の番号は common/nos.h の物にする。
@@ -253,4 +293,59 @@ extern "C" void LLVMRustNOSSetShape(LLVMValueRef Fn, bool Variadic, bool Wide,
 extern "C" uint64_t LLVMRustNOSForwardCFITypeId(const char *Type,
                                                 size_t TypeLen) {
   return getKCFITypeID(StringRef(Type, TypeLen));
+}
+
+/// 関数単位の #[target_feature(enable = "...")] で有効になった LLVM サブターゲット機能
+/// （"+pclmul,+sha,..."）を Nocturne の機能名へ変換し、nocturne-assumes 属性を付ける。
+/// 呼ぶ側が CPU の申告を確かめてから呼ぶ関数の塊を ASSUMED にする（docs/nos.md 5.1）。
+extern "C" void LLVMRustNOSSetAssumes(LLVMValueRef Fn, const char *Features,
+                                      size_t FeaturesLen) {
+  Function &F = *cast<Function>(unwrap(Fn));
+  StringRef Raw(Features, FeaturesLen);
+  SmallVector<StringRef, 16> Items;
+  Raw.split(Items, ',', /*MaxSplit=*/-1, /*KeepEmpty=*/false);
+  StringSet<> Enabled;
+  for (StringRef Item : Items) {
+    if (Item.consume_front("+") && !Item.empty())
+      Enabled.insert(Item);
+  }
+  if (Enabled.empty())
+    return;
+
+  struct NocturneFeatEntry {
+    const char *Name;
+    const char *LLVM;
+  };
+  static constexpr NocturneFeatEntry Table[] = {
+#define X86_NOCTURNE_FEATURE(NAME, LLVM) {NAME, LLVM},
+#include "llvm/TargetParser/X86NocturneFeatures.def"
+#undef X86_NOCTURNE_FEATURE
+  };
+
+  SmallVector<StringRef, 16> Matched;
+  for (const NocturneFeatEntry &E : Table) {
+    StringRef L(E.LLVM);
+    if (L.empty())
+      continue;
+    SmallVector<StringRef, 4> Parts;
+    L.split(Parts, ',', /*MaxSplit=*/-1, /*KeepEmpty=*/false);
+    bool AllMatch = !Parts.empty();
+    for (StringRef Part : Parts) {
+      if (!Enabled.contains(Part)) {
+        AllMatch = false;
+        break;
+      }
+    }
+    if (AllMatch)
+      Matched.push_back(E.Name);
+  }
+  if (Matched.empty())
+    return;
+  std::string Joined;
+  for (size_t I = 0; I < Matched.size(); ++I) {
+    if (I > 0)
+      Joined.push_back(',');
+    Joined.append(Matched[I].data(), Matched[I].size());
+  }
+  F.addFnAttr(nos::AssumesAttr, Joined);
 }

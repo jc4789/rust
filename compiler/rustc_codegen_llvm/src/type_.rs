@@ -298,7 +298,7 @@ pub(crate) fn llvm_type_ptr_in_address_space<'ll>(
     llcx: llvm::Context<'ll>,
     addr_space: AddressSpace,
 ) -> &'ll Type {
-    llvm::LLVMPointerTypeInContext(llcx, addr_space.0)
+    llvm::LLVMPointerTypeInContext(llcx, addr_space.0 as libc::c_uint)
 }
 
 impl<'ll, 'tcx> LayoutTypeCodegenMethods<'tcx> for CodegenCx<'ll, 'tcx> {

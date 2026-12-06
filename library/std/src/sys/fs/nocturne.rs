@@ -402,7 +402,7 @@ impl File {
         let (n, _) = io_call(
             libc::N_STORE_READ,
             self.raw(),
-            [pos, buf.as_mut_ptr() as u64, buf.len() as u64, 0],
+            [pos, buf.as_mut_ptr().addr() as u64, buf.len() as u64, 0],
         )?;
         self.pos.store(pos + n, Ordering::Relaxed);
         Ok(n as usize)
@@ -433,7 +433,7 @@ impl File {
             let (n, _) = io_call(
                 libc::N_STORE_WRITE,
                 self.raw(),
-                [pos, buf.as_ptr() as u64, buf.len() as u64, 0],
+                [pos, buf.as_ptr().addr() as u64, buf.len() as u64, 0],
             )?;
             self.pos.store(pos + n, Ordering::Relaxed);
             return Ok(n as usize);
@@ -441,7 +441,7 @@ impl File {
         let (written_at, _) = io_call(
             libc::N_STORE_APPEND,
             self.raw(),
-            [buf.as_ptr() as u64, buf.len() as u64, 0, 0],
+            [buf.as_ptr().addr() as u64, buf.len() as u64, 0, 0],
         )?;
         self.pos.store(written_at + buf.len() as u64, Ordering::Relaxed);
         Ok(buf.len())
@@ -552,13 +552,13 @@ fn list_children(dir: libc::n_handle, volume_id: u64, root: &Path) -> io::Result
     loop {
         let mut buf = vec![0u64; words];
         let cap = buf.len() * size_of::<u64>();
-        let after_ptr = if after.is_empty() { 0 } else { after.as_ptr() as u64 };
+        let after_ptr = if after.is_empty() { 0 } else { after.as_ptr().addr() as u64 };
         let sqe = libc::n_io_sqe {
             op: libc::N_STORE_LIST,
             handle: dir,
             key: 0,
             flags: 0,
-            args: [after_ptr, after.len() as u64, buf.as_mut_ptr() as u64, cap as u64],
+            args: [after_ptr, after.len() as u64, buf.as_mut_ptr().addr() as u64, cap as u64],
         };
         let mut info = 0u64;
         let r = unsafe { libc::n_io_call(&sqe, &mut info) };
@@ -736,7 +736,7 @@ pub fn rmdir(p: &Path) -> io::Result<()> {
             handle: dir.as_raw_handle(),
             key: 0,
             flags: 0,
-            args: [0, 0, buf.as_mut_ptr() as u64, (buf.len() * size_of::<u64>()) as u64],
+            args: [0, 0, buf.as_mut_ptr().addr() as u64, (buf.len() * size_of::<u64>()) as u64],
         };
         let mut info = 0u64;
         let r = unsafe { libc::n_io_call(&sqe, &mut info) };

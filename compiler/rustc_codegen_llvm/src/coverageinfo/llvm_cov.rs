@@ -91,6 +91,8 @@ pub(crate) fn write_function_mappings_to_buffer(
     // - All types are FFI-compatible and have matching representations in Rust/C++.
     // - For pointer/length pairs, the pointer and length come from the same vector or slice.
     // - C++ code does not retain any pointers after the call returns.
+    let virtual_file_mapping: Vec<libc::c_uint> =
+        virtual_file_mapping.iter().map(|&id| id as libc::c_uint).collect();
     llvm::build_byte_buffer(|buffer| unsafe {
         llvm::LLVMRustCoverageWriteFunctionMappingsToBuffer(
             virtual_file_mapping.as_ptr(),

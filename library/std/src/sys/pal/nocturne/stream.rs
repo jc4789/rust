@@ -197,7 +197,7 @@ impl Stream {
                 let (n, _) = io_call(
                     libc::N_STORE_READ,
                     self.handle(),
-                    [st.pos, buf.as_mut_ptr() as u64, buf.len() as u64, 0],
+                    [st.pos, buf.as_mut_ptr().addr() as u64, buf.len() as u64, 0],
                 )?;
                 st.pos += n;
                 Ok(n as usize)
@@ -280,7 +280,7 @@ impl Stream {
                     let (written_at, _) = io_call(
                         libc::N_STORE_APPEND,
                         self.handle(),
-                        [buf.as_ptr() as u64, buf.len() as u64, 0, 0],
+                        [buf.as_ptr().addr() as u64, buf.len() as u64, 0, 0],
                     )?;
                     st.pos = written_at + buf.len() as u64;
                     Ok(buf.len())
@@ -288,14 +288,74 @@ impl Stream {
                     let (n, _) = io_call(
                         libc::N_STORE_WRITE,
                         self.handle(),
-                        [st.pos, buf.as_ptr() as u64, buf.len() as u64, 0],
+                        [st.pos, buf.as_ptr().addr() as u64, buf.len() as u64, 0],
                     )?;
                     st.pos += n;
                     Ok(n as usize)
                 }
             }
             KIND_MISSING => match self.source {
-                Source::Standard(Standard::Output | Standard::Log) => {
+                Source::Standard(which @ (Standard::Output | Standard::Log)) => {
+                    if let Some(ch) = startup_info().command_out {
+                        let piece = &buf[..buf.len().min(SEND_MAX)];
+                        #[repr(C)]
+                        struct CommandText {
+                            flags: u64,
+                            text: libc::n_frame_slice,
+                        }
+                        let head_len = size_of::<libc::n_frame>();
+                        let fixed_len = size_of::<CommandText>();
+                        let payload_len = align_up_8(fixed_len + piece.len());
+                        let total_len = head_len + payload_len;
+                        let mut words = vec![0u64; total_len / size_of::<u64>()];
+                        let raw = words.as_mut_ptr().cast::<u8>();
+                        let flags = crate::sys::pal::N_COMMAND_TEXT_NO_NEWLINE
+                            | if matches!(which, Standard::Log) {
+                                crate::sys::pal::N_COMMAND_TEXT_ERROR
+                            } else {
+                                0
+                            };
+                        unsafe {
+                            ptr::write(
+                                raw.cast::<libc::n_frame>(),
+                                libc::n_frame_head(
+                                    crate::sys::pal::N_COMMAND_TEXT_SCHEMA,
+                                    payload_len as u64,
+                                    0,
+                                ),
+                            );
+                            ptr::write(
+                                raw.add(head_len).cast::<CommandText>(),
+                                CommandText {
+                                    flags,
+                                    text: libc::n_frame_slice {
+                                        at: (head_len + fixed_len) as u64,
+                                        count: piece.len() as u64,
+                                    },
+                                },
+                            );
+                            ptr::copy_nonoverlapping(
+                                piece.as_ptr(),
+                                raw.add(head_len + fixed_len),
+                                piece.len(),
+                            );
+                        }
+                        loop {
+                            let r = unsafe {
+                                libc::n_channel_send(ch, raw.cast::<libc::n_frame>(), total_len as u64)
+                            };
+                            if failed_with(r, libc::N_ERR_NO_MEMORY) {
+                                wait_handle(
+                                    ch,
+                                    libc::N_CHANNEL_SENDABLE | libc::N_EVENT_CLOSED,
+                                    libc::N_CLOCK_NEVER,
+                                )?;
+                                continue;
+                            }
+                            cvt(r)?;
+                            return Ok(piece.len());
+                        }
+                    }
                     // 標準出力・エラーにハンドルが無い時は OS の systemlog へ書く。
                     let _ = unsafe { libc::n_log(n_text(buf)) };
                     Ok(buf.len())

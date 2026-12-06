@@ -115,7 +115,7 @@ impl<'ll, CX: Borrow<SCx<'ll>>> GenericCx<'ll, CX> {
                 name.as_ptr(),
                 name.len(),
                 ty,
-                addr_space.0,
+                addr_space.0 as libc::c_uint,
             )
         }
     }

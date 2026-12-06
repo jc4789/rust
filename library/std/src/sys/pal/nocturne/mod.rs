@@ -28,7 +28,9 @@ pub unsafe fn init(_argc: isize, _argv: *const *const u8, _sigpipe: u8) {
 
 // SAFETY: must be called only once during runtime cleanup.
 // NOTE: this is not guaranteed to run, for example when the program aborts.
-pub unsafe fn cleanup() {}
+pub unsafe fn cleanup() {
+    send_command_done(0);
+}
 
 pub fn unsupported<T>() -> io::Result<T> {
     Err(unsupported_err())
@@ -271,6 +273,50 @@ pub struct StdLaunchPayload {
     pub passed: libc::n_frame_slice,
 }
 
+/// `user/runtime/include/nocturne/core/command.h` の起動・出力・完了スキーマ。
+pub const N_COMMAND_START_SCHEMA: libc::n_schema =
+    libc::n_schema { lo: 0x5a7e_3c91_d42b_8103, hi: 0x9c41_f20e_67a8_3d51 };
+pub const N_COMMAND_TEXT_SCHEMA: libc::n_schema =
+    libc::n_schema { lo: 0x6b8f_4da2_e53c_9214, hi: 0xad52_031f_78b9_4e62 };
+pub const N_COMMAND_DONE_SCHEMA: libc::n_schema =
+    libc::n_schema { lo: 0xd2f6_b419_5ca3_098b, hi: 0x14c9_7a86_ef20_b5d9 };
+
+pub const N_COMMAND_TEXT_ERROR: u64 = 1 << 0;
+pub const N_COMMAND_TEXT_NO_NEWLINE: u64 = 1 << 4;
+
+const N_COMMAND_ARG_NUMBER: u64 = 2;
+const N_COMMAND_ARG_FLAG: u64 = 5;
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+struct CommandArg {
+    kind: u64,
+    name: libc::n_frame_slice,
+    text: libc::n_frame_slice,
+    number: i64,
+    handle: u64,
+    flags: u64,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+struct CommandStart {
+    flags: u64,
+    args: libc::n_frame_slice,
+    cwd: u64,
+    cwd_path: libc::n_frame_slice,
+    out: u64,
+    r#in: u64,
+    ctrl: u64,
+    volume: u64,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+struct CommandDone {
+    status: i64,
+}
+
 pub struct StartupInfo {
     pub args: Vec<Vec<u8>>,
     pub env: Vec<(Vec<u8>, Vec<u8>)>,
@@ -278,6 +324,22 @@ pub struct StartupInfo {
     pub stdin: Option<libc::n_handle>,
     pub stdout: Option<libc::n_handle>,
     pub stderr: Option<libc::n_handle>,
+    pub command_out: Option<libc::n_handle>,
+}
+
+/// `N_COMMAND_START_SCHEMA` 起動時の出力チャンネルへ終了コード `N_COMMAND_DONE_SCHEMA` を送る。
+pub fn send_command_done(code: i64) {
+    let Some(ch) = startup_info().command_out else { return };
+    #[repr(C)]
+    struct DoneFrame {
+        head: libc::n_frame,
+        body: CommandDone,
+    }
+    let frame = DoneFrame {
+        head: unsafe { libc::n_frame_head(N_COMMAND_DONE_SCHEMA, size_of::<CommandDone>() as u64, 0) },
+        body: CommandDone { status: code },
+    };
+    let _ = unsafe { libc::n_channel_send(ch, &raw const frame.head, size_of::<DoneFrame>() as u64) };
 }
 
 fn split_nul_items(data: &[u8]) -> Vec<Vec<u8>> {
@@ -327,6 +389,7 @@ fn parse_startup_info() -> StartupInfo {
         stdin: None,
         stdout: None,
         stderr: None,
+        command_out: None,
     };
 
     if !start.frame.is_null() && unsafe { libc::n_frame_fits(start.frame, start.frame_bytes) } {
@@ -349,6 +412,62 @@ fn parse_startup_info() -> StartupInfo {
             info.stdin = attached_handle(start, p.stdin_idx);
             info.stdout = attached_handle(start, p.stdout_idx);
             info.stderr = attached_handle(start, p.stderr_idx);
+        } else if unsafe { libc::n_frame_is(frame, N_COMMAND_START_SCHEMA) }
+            && unsafe { (*frame).payload_bytes } >= size_of::<CommandStart>() as u64
+        {
+            if !exe.is_empty() {
+                info.args.push(exe.clone());
+            }
+            let cs = unsafe { &*libc::n_frame_payload(frame).cast::<CommandStart>() };
+            if let Ok(cwd) = frame_slice_bytes(frame, cs.cwd_path) {
+                if !cwd.is_empty() {
+                    info.initial_cwd = Some(cwd);
+                }
+            }
+            if info.initial_cwd.is_none() {
+                if let Some(h) = attached_handle(start, cs.cwd) {
+                    if let Ok(p) = handle_path(h) {
+                        if !p.is_empty() {
+                            info.initial_cwd = Some(p);
+                        }
+                    }
+                }
+            }
+            info.command_out = attached_handle(start, cs.out);
+            let arr = unsafe {
+                libc::n_frame_array(frame, cs.args, size_of::<CommandArg>() as u64)
+            };
+            if !arr.is_null() && cs.args.count > 0 {
+                let items = unsafe {
+                    crate::slice::from_raw_parts(arr.cast::<CommandArg>(), cs.args.count as usize)
+                };
+                for item in items {
+                    if item.kind == N_COMMAND_ARG_FLAG {
+                        if let Ok(name) = frame_slice_bytes(frame, item.name) {
+                            if !name.is_empty() {
+                                info.args.push(name);
+                            }
+                        }
+                        if let Ok(val) = frame_slice_bytes(frame, item.text) {
+                            if !val.is_empty() {
+                                info.args.push(val);
+                            }
+                        }
+                    } else if item.kind == N_COMMAND_ARG_NUMBER {
+                        info.args.push(crate::format!("{}", item.number).into_bytes());
+                    } else if let Ok(text) = frame_slice_bytes(frame, item.text) {
+                        if !text.is_empty() {
+                            info.args.push(text);
+                        } else if let Some(h) = attached_handle(start, item.handle) {
+                            if let Ok(p) = handle_path(h) {
+                                if !p.is_empty() {
+                                    info.args.push(p);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         } else if unsafe { libc::n_frame_is(frame, libc::N_PROGRAM_ACTION_SCHEMA) }
             && unsafe { (*frame).payload_bytes } >= size_of::<libc::n_program_action>() as u64
         {

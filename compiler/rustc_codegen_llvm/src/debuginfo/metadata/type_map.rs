@@ -206,7 +206,7 @@ pub(super) fn stub<'ll, 'tcx>(
                     None,
                     no_elements.as_ptr(),
                     no_elements.len() as c_uint,
-                    0u32, // (Objective-C runtime version; default is 0)
+                    0, // (Objective-C runtime version; default is 0)
                     vtable_holder,
                     unique_type_id_str.as_ptr(),
                     unique_type_id_str.len(),
@@ -226,7 +226,7 @@ pub(super) fn stub<'ll, 'tcx>(
                 flags,
                 no_elements.as_ptr(),
                 no_elements.len() as c_uint,
-                0u32, // (Objective-C runtime version; default is 0)
+                0, // (Objective-C runtime version; default is 0)
                 unique_type_id_str.as_ptr(),
                 unique_type_id_str.len(),
             )

@@ -189,7 +189,7 @@ impl AttributePlace {
     pub(crate) fn as_uint(self) -> c_uint {
         match self {
             AttributePlace::ReturnValue => 0,
-            AttributePlace::Argument(i) => 1 + i,
+            AttributePlace::Argument(i) => (1 + i) as c_uint,
             AttributePlace::Function => !0,
         }
     }
@@ -522,7 +522,7 @@ pub(crate) fn add_alias<'ll>(
     aliasee: &Value,
     name: &CStr,
 ) -> &'ll Value {
-    unsafe { LLVMAddAlias2(module, ty, address_space.0, aliasee, name.as_ptr()) }
+    unsafe { LLVMAddAlias2(module, ty, address_space.0 as c_uint, aliasee, name.as_ptr()) }
 }
 
 /// Safe wrapper for `LLVMRustConstPtrAuth`.

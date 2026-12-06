@@ -715,6 +715,11 @@ pub(crate) fn llfn_attrs_from_instance<'ll, 'tcx>(
         }
     }
 
+    if sess.target.binary_format == rustc_target::spec::BinaryFormat::Nos && !function_features.is_empty() {
+        let joined = function_features.join(",");
+        unsafe { llvm::LLVMRustNOSSetAssumes(llfn, joined.as_ptr().cast(), joined.len()) };
+    }
+
     to_add.extend(target_features_attr(cx, tcx, function_features));
 
     attributes::apply_to_llfn(llfn, Function, &to_add);

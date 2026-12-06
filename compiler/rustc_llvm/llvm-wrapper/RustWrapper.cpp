@@ -40,7 +40,11 @@
 #include "llvm/Support/VirtualFileSystem.h"
 #include "llvm/Transforms/Utils/Cloning.h"
 #include "llvm/Transforms/Utils/ValueMapper.h"
+#if defined(__nocturne__)
+#include "llvm/Support/raw_ostream.h"
+#else
 #include <iostream>
+#endif
 
 // Some of the functions below rely on LLVM modules that may not always be
 // available. As such, we only try to build it in the first place, if
@@ -92,7 +96,11 @@ static void FatalErrorHandler(void *UserData, const char *Reason,
   // we developed crater and other tools which only expose logs, not error
   // codes. Use a more greppable prefix that will still match the "LLVM ERROR:"
   // prefix.
+#if defined(__nocturne__)
+  llvm::errs() << "rustc-LLVM ERROR: " << Reason << '\n';
+#else
   std::cerr << "rustc-LLVM ERROR: " << Reason << std::endl;
+#endif
 
   // Since this error handler exits the process, we have to run any cleanup that
   // LLVM would run after handling the error. This might change with an LLVM
@@ -118,10 +126,10 @@ static void BadAllocErrorHandler(void *UserData, const char *Reason,
                                  bool GenCrashDiag) {
   const char *OOM = "rustc-LLVM ERROR: out of memory\n";
 #if defined(__nocturne__)
-  // Nocturne's C library writes its errors unbuffered, without memory to allocate.
-  fputs(OOM, stderr);
-  fputs(Reason, stderr);
-  fputc('\n', stderr);
+  // Nocturne に stderr は無い。llvm::errs() は unbuffered の出力を使う。
+  llvm::errs().write(OOM, strlen(OOM));
+  llvm::errs().write(Reason, strlen(Reason));
+  llvm::errs().write("\n", 1);
 #else
   (void)!::write(2, OOM, strlen(OOM));
   (void)!::write(2, Reason, strlen(Reason));

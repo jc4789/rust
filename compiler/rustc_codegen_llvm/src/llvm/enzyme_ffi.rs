@@ -33,7 +33,7 @@ pub(crate) struct TypeTree {
     pub(crate) inner: CTypeTreeRef,
 }
 
-#[link(name = "llvm-wrapper", kind = "static")]
+#[cfg_attr(not(target_os = "nocturne"), link(name = "llvm-wrapper", kind = "static"))]
 unsafe extern "C" {
     // Enzyme
     pub(crate) safe fn LLVMRustHasMetadata(I: &Value, KindID: MetadataKindId) -> bool;

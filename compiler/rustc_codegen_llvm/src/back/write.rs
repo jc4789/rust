@@ -701,7 +701,7 @@ pub(crate) unsafe fn llvm_optimize<'ll>(
         let mut old_args_rebuilt = Vec::with_capacity(old_param_types.len());
 
         for (i, &old_ty) in old_param_types.iter().enumerate() {
-            let new_arg = llvm::get_param(new_fn, (i + 1) as u32);
+            let new_arg = llvm::get_param(new_fn, (i + 1) as libc::c_uint);
 
             let rebuilt = match cx.type_kind(old_ty) {
                 TypeKind::Half | TypeKind::Float | TypeKind::Double | TypeKind::Integer => {

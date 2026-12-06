@@ -996,7 +996,7 @@ fn create_static_member_type<'ll>(
             ty,
             flags,
             value,
-            align.bits() as c_uint,
+            align.bits() as u32,
         )
     }
 }

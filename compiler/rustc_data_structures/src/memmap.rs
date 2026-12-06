@@ -48,25 +48,88 @@ impl Mmap {
 impl Mmap {
     /// # Safety
     ///
-    /// None beyond the others' signature: a document opened to read reads the version it opened,
-    /// which no writer changes, and the pages come from that version (`n_document_map`).
+    /// 現行 64 bit ネイティブ ABI（`N_SECTION_FILE` + `n_section_map`、失敗時は私的頁読み込み＋読み取り専用保護）。
     #[inline]
     pub unsafe fn map(file: File) -> io::Result<Self> {
+        use std::ffi::c_void;
+        use std::mem::size_of;
         use std::os::nocturne::io::AsRawHandle;
+        use std::ptr;
+
+        #[repr(C)]
+        struct SectionCreateFrame {
+            head: libc::n_frame,
+            payload: libc::n_section_create,
+            handle: libc::n_handle,
+        }
 
         let h = file.as_raw_handle();
-        let size = Pages::check(unsafe { libc::n_document_size(h) })?;
+        let size = Pages::file_size(h)?;
         let len = usize::try_from(size).map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
         if len == 0 {
             return Ok(Mmap(Pages::empty()));
         }
-        // The pages hold the document's content: the file may close after this.
-        let shared = Pages::check(unsafe { libc::n_document_map(h, 0, len) }.into())? as libc::n_handle;
-        let mut at = std::ptr::null_mut();
-        let r = unsafe { libc::n_shared_map(shared, len, libc::KABI_MEMORY_READ as i32, &mut at) };
-        unsafe { libc::n_handle_close(shared) };
-        Pages::check(r)?;
-        Ok(Mmap(Pages { at: at.cast(), len }))
+        let mapped = Pages::round_up(len)?;
+        let sf = unsafe { libc::n_process_startup() };
+        let job = if sf.is_null() { 0 } else { unsafe { (*sf).job } };
+        let req = SectionCreateFrame {
+            head: unsafe {
+                libc::n_frame_head(
+                    libc::N_SECTION_CREATE_SCHEMA,
+                    size_of::<libc::n_section_create>() as u64,
+                    1,
+                )
+            },
+            payload: libc::n_section_create {
+                kind: libc::N_SECTION_FILE,
+                bytes: mapped as u64,
+                flags: 0,
+                source: 1,
+                offset: 0,
+                cache: 0,
+                numa: 0,
+                ranges: libc::n_frame_slice::default(),
+            },
+            handle: h,
+        };
+        let frames = libc::n_frames {
+            params: &raw const req.head,
+            params_bytes: size_of::<SectionCreateFrame>() as u64,
+            answer: ptr::null_mut(),
+            answer_bytes: 0,
+        };
+        let ty = libc::n_text {
+            utf8_ptr: libc::N_TYPE_SECTION.as_ptr(),
+            byte_len: (libc::N_TYPE_SECTION.len() - 1) as u64,
+        };
+        let mut section: libc::n_handle = 0;
+        if unsafe { libc::n_object_create(ty, job, &frames, &mut section) } >= 0 {
+            let mut at: *mut c_void = ptr::null_mut();
+            let map_r = unsafe {
+                libc::n_section_map(section, 0, 0, mapped as u64, libc::N_MEMORY_READ, &mut at)
+            };
+            unsafe { libc::n_handle_close(section) };
+            if map_r >= 0 && !at.is_null() {
+                return Ok(Mmap(Pages { at: at.cast(), len, mapped }));
+            }
+        }
+        let mut pages = MmapMut::map_anon(len)?;
+        let mut done = 0usize;
+        while done < len {
+            let sqe = libc::n_io_sqe {
+                op: libc::N_STORE_READ,
+                handle: h,
+                key: 0,
+                flags: 0,
+                args: [done as u64, unsafe { pages.0.at.add(done) } as u64, (len - done) as u64, 0],
+            };
+            let got = Pages::check(unsafe { libc::n_io_call(&sqe, ptr::null_mut()) })? as usize;
+            if got == 0 {
+                break;
+            }
+            done += got;
+        }
+        pages.make_read_only()
     }
 }
 
@@ -129,16 +192,27 @@ impl MmapMut {
         if len == 0 {
             return Ok(MmapMut(Pages::empty()));
         }
+        let mapped = Pages::round_up(len)?;
         let mut at = std::ptr::null_mut();
-        Pages::check(unsafe { libc::n_memory_reserve(len, 0, libc::KABI_MEMORY_READ_WRITE as i32, 0, &mut at) })?;
-        Ok(MmapMut(Pages { at: at.cast(), len }))
+        Pages::check(unsafe {
+            libc::n_memory_reserve(
+                0,
+                mapped as u64,
+                0,
+                0,
+                libc::N_MEMORY_READ | libc::N_MEMORY_WRITE,
+                0,
+                &mut at,
+            )
+        })?;
+        Ok(MmapMut(Pages { at: at.cast(), len, mapped }))
     }
 
     #[inline]
     pub fn make_read_only(self) -> std::io::Result<Mmap> {
-        if self.0.len != 0 {
+        if self.0.mapped != 0 {
             Pages::check(unsafe {
-                libc::n_memory_protect(self.0.at.cast(), self.0.len, libc::KABI_MEMORY_READ as i32)
+                libc::n_memory_protect(0, self.0.at.cast(), self.0.mapped as u64, libc::N_MEMORY_READ)
             })?;
         }
         Ok(Mmap(self.0))
@@ -167,6 +241,7 @@ impl DerefMut for MmapMut {
 struct Pages {
     at: *mut u8,
     len: usize,
+    mapped: usize,
 }
 
 // SAFETY: the pages are this process's until the drop, and only `&mut` writes them.
@@ -178,10 +253,39 @@ unsafe impl Sync for Pages {}
 #[cfg(all(target_os = "nocturne", not(miri)))]
 impl Pages {
     fn empty() -> Pages {
-        Pages { at: std::ptr::NonNull::dangling().as_ptr(), len: 0 }
+        Pages { at: std::ptr::NonNull::dangling().as_ptr(), len: 0, mapped: 0 }
     }
 
-    /// A native result (`-KABI_ERR_*` when negative) as an `io::Result`.
+    fn round_up(len: usize) -> io::Result<usize> {
+        let p = unsafe { libc::n_memory_page_bytes() } as usize;
+        let page = if p == 0 { 4096 } else { p };
+        len.checked_add(page - 1)
+            .map(|b| b & !(page - 1))
+            .ok_or_else(|| io::Error::from(io::ErrorKind::OutOfMemory))
+    }
+
+    fn file_size(h: libc::n_handle) -> io::Result<u64> {
+        let mut words = [0u64; 128];
+        let frame = words.as_mut_ptr().cast::<libc::n_frame>();
+        let bytes = (words.len() * std::mem::size_of::<u64>()) as u64;
+        let q = libc::n_text {
+            utf8_ptr: libc::N_STORE_QUERY_INFO.as_ptr(),
+            byte_len: (libc::N_STORE_QUERY_INFO.len() - 1) as u64,
+        };
+        Self::check(unsafe { libc::n_handle_query(h, q, frame, bytes) })?;
+        unsafe {
+            if !libc::n_frame_fits(frame, bytes)
+                || !libc::n_frame_is(frame, libc::N_STORE_INFO_SCHEMA)
+                || (*frame).payload_bytes < std::mem::size_of::<libc::n_store_info>() as u64
+            {
+                return Err(io::Error::from(io::ErrorKind::InvalidData));
+            }
+            let info = &*libc::n_frame_payload(frame).cast::<libc::n_store_info>();
+            Ok(info.size)
+        }
+    }
+
+    /// A native result (`-N_ERR_*` when negative) as an `io::Result`.
     fn check(r: libc::n_result) -> io::Result<u64> {
         if r < 0 { Err(io::Error::from_raw_os_error((-r).clamp(1, i32::MAX as i64) as i32)) } else { Ok(r as u64) }
     }
@@ -190,8 +294,8 @@ impl Pages {
 #[cfg(all(target_os = "nocturne", not(miri)))]
 impl Drop for Pages {
     fn drop(&mut self) {
-        if self.len != 0 {
-            unsafe { libc::n_memory_release(self.at.cast(), self.len) };
+        if self.mapped != 0 {
+            unsafe { libc::n_memory_release(0, self.at.cast(), self.mapped as u64) };
         }
     }
 }

@@ -1001,8 +1001,36 @@ cfg_select! {
     }
     target_os = "nocturne" => {
         pub fn get_resident_set_size() -> Option<usize> {
-            // SAFETY: n_app_memory reads the app's resident bytes and has no other effect.
-            Some(unsafe { libc::n_app_memory() } as usize)
+            let sf = unsafe { libc::n_process_startup() };
+            if sf.is_null() {
+                return None;
+            }
+            let proc_h = unsafe { (*sf).process };
+            if proc_h == 0 {
+                return None;
+            }
+            let mut words = [0u64; 128];
+            let frame = words.as_mut_ptr().cast::<libc::n_frame>();
+            let bytes = (words.len() * std::mem::size_of::<u64>()) as u64;
+            let q = libc::n_text {
+                utf8_ptr: libc::N_PROCESS_QUERY_USAGE.as_ptr(),
+                byte_len: (libc::N_PROCESS_QUERY_USAGE.len() - 1) as u64,
+            };
+            if unsafe { libc::n_handle_query(proc_h, q, frame, bytes) } < 0 {
+                return None;
+            }
+            unsafe {
+                if !libc::n_frame_fits(frame, bytes)
+                    || !libc::n_frame_is(frame, libc::N_PROCESS_USAGE_SCHEMA)
+                    || (*frame).payload_bytes < std::mem::size_of::<libc::n_process_usage>() as u64
+                {
+                    return None;
+                }
+                let usage = &*libc::n_frame_payload(frame).cast::<libc::n_process_usage>();
+                let page = libc::n_memory_page_bytes();
+                let pages = usage.private_pages.saturating_add(usage.shared_pages);
+                Some(pages.saturating_mul(if page == 0 { 4096 } else { page }) as usize)
+            }
         }
     }
     _ => {

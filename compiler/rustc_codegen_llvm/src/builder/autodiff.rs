@@ -340,7 +340,7 @@ pub(crate) fn generate_enzyme_call<'ll, 'tcx>(
     let ad_fn = declare_simple_fn(
         cx,
         &ad_name,
-        llvm::CallConv::try_from(cc).expect("invalid callconv"),
+        llvm::CallConv::try_from(cc as u32).expect("invalid callconv"),
         llvm::UnnamedAddr::No,
         llvm::Visibility::Default,
         enzyme_ty,
