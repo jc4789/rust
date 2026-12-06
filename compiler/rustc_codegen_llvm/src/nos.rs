@@ -1,4 +1,4 @@
-//! .NOS（Nocturne の docs/nos.md）の target の、コード生成の印：エクスポートとインポート（5.2、5.3）、呼び出しの形
+//! NOS（Nocturne の docs/nos.md）の target の、コード生成の印：エクスポートとインポート（5.2、5.3）、呼び出しの形
 //! （3.5）、前向きの CFI の識別子（docs/nocturne-native-abi.md の §0）。
 
 use std::path::PathBuf;

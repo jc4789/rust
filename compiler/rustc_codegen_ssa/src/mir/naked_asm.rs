@@ -245,7 +245,7 @@ fn prefix_and_suffix<'tcx>(
     let mut end = String::new();
     match asm_binary_format {
         BinaryFormat::Nos => {
-            // .NOS の塊（docs/nos.md の 5.1）：名前は塊を分けるだけで、中身は種類 code が決める。エクスポートは
+            // NOS の塊（docs/nos.md の 5.1）：名前は塊を分けるだけで、中身は種類 code が決める。エクスポートは
             // 既定の可視性の定義の印（rustc_codegen_llvm の `set_visibility` と同じ決まり）。
             let chunk = link_section.clone().unwrap_or_else(|| format!(".text.{asm_name}"));
             writeln!(begin, ".nos_chunk \"{chunk}\", code").unwrap();

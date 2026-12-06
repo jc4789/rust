@@ -217,7 +217,7 @@ pub mod os {
 pub mod os {
     pub const FAMILY: &str = "";
     pub const OS: &str = "nocturne";
-    // イメージの形式は .NOS で、拡張子は種類ごと：プログラムは <名>.NOS、ライブラリーは <名>.NLIB（Nocturne の
+    // イメージの形式は NOS で、拡張子は種類ごと：プログラムは <名>.NOS、ライブラリーは <名>.NLIB（Nocturne の
     // docs/nos.md の 10 章）。
     pub const DLL_PREFIX: &str = "";
     pub const DLL_SUFFIX: &str = ".NLIB";

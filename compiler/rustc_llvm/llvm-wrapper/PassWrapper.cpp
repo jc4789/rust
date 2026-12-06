@@ -1503,7 +1503,7 @@ LLVMRustPrepareThinLTOInternalize(const LLVMRustThinLTOData *Data,
   Module &Mod = *unwrap(M);
   const auto &DefinedGlobals =
       Data->ModuleToDefinedGVSummaries.lookup(Mod.getModuleIdentifier());
-  // .NOS では rlib の公開定義にも DLLExport を付ける。ThinLTO のインデックスが
+  // NOS では rlib の公開定義にも DLLExport を付ける。ThinLTO のインデックスが
   // dead／ローカル化を決めた定義は DLLExport を外してから内部化しないと、
   // InternalizePass が hasDLLExportStorageClass() でスキップして生き残り、
   // 別 CGU で既に消された下位関数への未定義参照を残す。

@@ -25,7 +25,7 @@ use tracing::debug;
 use super::apple;
 use crate::diagnostics;
 
-/// The name of the section (or, on .NOS, of the image's attached data) holding the metadata of a
+/// The name of the section (or, on NOS, of the image's attached data) holding the metadata of a
 /// dylib or proc-macro crate.
 pub const DYLIB_METADATA_NAME: &str = ".rustc";
 

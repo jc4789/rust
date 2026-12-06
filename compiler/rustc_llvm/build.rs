@@ -311,7 +311,7 @@ fn main() {
         cfg.define("NDEBUG", None);
     }
 
-    // LLVM の .NOS の見出しは、Nocturne の木の common/nos.h と common/nos_read.h を取り込む（形式の定義と読み手は
+    // LLVM の NOS の見出しは、Nocturne の木の common/nos.h と common/nos_read.h を取り込む（形式の定義と読み手は
     // その一つで、LLVM も rustc も写しを持たない）。
     let nocturne_os_dir = tracked_env_var_os("NOCTURNE_OS_DIR")
         .expect("NOCTURNE_OS_DIR (the Nocturne tree, whose common/nos.h LLVM includes) was not set");

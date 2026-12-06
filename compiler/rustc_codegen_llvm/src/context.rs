@@ -97,7 +97,7 @@ pub(crate) struct FullCx<'ll, 'tcx> {
     pub scx: SimpleCx<'ll>,
     pub use_dll_storage_attrs: bool,
     pub tls_model: llvm::ThreadLocalMode,
-    /// .NOS：crate ごとの、その crate を持つ dylib のイメージの名前（`nos::import_library`）。
+    /// NOS：crate ごとの、その crate を持つ dylib のイメージの名前（`nos::import_library`）。
     pub nos_libraries: RefCell<FxHashMap<CrateNum, Option<String>>>,
 
     pub codegen_unit: &'tcx CodegenUnit<'tcx>,
@@ -277,7 +277,7 @@ fn init_module<'ll, 'tcx>(tcx: TyCtxt<'tcx>, llcx: llvm::Context<'ll>, llmod: ll
         }
     }
 
-    // .NOS のプロセスのコード：コンパイラーが出す libcall は中核のライブラリーから取り込む（Nocturne の
+    // NOS のプロセスのコード：コンパイラーが出す libcall は中核のライブラリーから取り込む（Nocturne の
     // docs/nocturne-clang-cli.md の 2.2）。ドライバーは compiler_builtins（mem の関数を含む）を自分のイメージに持つ。
     if sess.target.binary_format == BinaryFormat::Nos {
         let library = match sess.target.nos_space {
@@ -679,7 +679,17 @@ impl<'ll, 'tcx> CodegenCx<'ll, 'tcx> {
         // start) and then strongly recommending static linkage on Windows!
         let use_dll_storage_attrs = tcx.sess.target.is_like_windows;
 
-        let tls_model = to_llvm_tls_model(tcx.sess.tls_model());
+        // NOS：プログラム（実行ファイル）だけを出す組みでは、そのコードのスレッドごとのデータは、スレッドの区画の中の
+        // リンクの時に決まる位置にある（Nocturne の docs/nos.md の 3.6）。ライブラリーにも結びうる組み（rlib、dylib）は、
+        // target の既定の番号で引く形。-Z tls-model は両方に勝つ。
+        let tls_model = if tcx.sess.opts.unstable_opts.tls_model.is_none()
+            && tcx.sess.target.binary_format == BinaryFormat::Nos
+            && tcx.crate_types().iter().all(|t| *t == CrateType::Executable)
+        {
+            llvm::ThreadLocalMode::LocalExec
+        } else {
+            to_llvm_tls_model(tcx.sess.tls_model())
+        };
 
         let ModuleRefs { llcx, llmod, .. } = module_refs;
 

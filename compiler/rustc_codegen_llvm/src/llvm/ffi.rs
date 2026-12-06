@@ -2683,7 +2683,7 @@ unsafe extern "C" {
     ) -> *const Value;
 }
 
-/// .NOS のファイルの添付のデータを引いた結果（`LLVMRustNOSFindAttached`）。
+/// NOS のファイルの添付のデータを引いた結果（`LLVMRustNOSFindAttached`）。
 #[derive(Copy, Clone, PartialEq, Eq)]
 #[repr(C)]
 #[allow(dead_code)] // Variants constructed by C++.
@@ -2693,7 +2693,7 @@ pub(crate) enum NOSLookup {
     Invalid,
 }
 
-/// .NOS の呼び出しの形の値（Nocturne の docs/nos.md の 3.5）。ファイルに書く番号は、C++ の側が Nocturne の
+/// NOS の呼び出しの形の値（Nocturne の docs/nos.md の 3.5）。ファイルに書く番号は、C++ の側が Nocturne の
 /// common/nos.h から取る。
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 #[repr(C)]

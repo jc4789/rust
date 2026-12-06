@@ -92,7 +92,7 @@ codegen-units = 1
 libc = { path = "nocturne-crates/libc-0.2.191" }
 # Nocturne の項を足した crates.io の crate（nocturne-crates、Nocturne の ports/rust/build.py が取り出す）。
 anstyle-query = { path = "nocturne-crates/anstyle-query-1.1.5" }
-# .NOS のオブジェクト、イメージ、アーカイブの読み書き（rustc が Nocturne の target の出力を作り、rlib を読む）。
+# NOS のオブジェクト、イメージ、アーカイブの読み書き（rustc が Nocturne の target の出力を作り、rlib を読む）。
 ar_archive_writer = { path = "nocturne-crates/ar_archive_writer-0.5.3" }
 cc = { path = "nocturne-crates/cc-1.4.3" }
 ctrlc = { path = "nocturne-crates/ctrlc-3.5.1" }

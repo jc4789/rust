@@ -102,7 +102,7 @@ impl Target {
         check_eq!(
             self.binary_format == BinaryFormat::Nos,
             self.linker_flavor == LinkerFlavor::Nos,
-            "`linker_flavor` は、`binary_format` が `nos` の時に限り `nos`（.NOS のオブジェクトを結ぶのは nos-link だけ）"
+            "`linker_flavor` は、`binary_format` が `nos` の時に限り `nos`（NOS のオブジェクトを結ぶのは nos-link だけ）"
         );
         // Nocturne の関数の呼び方（Nocturne の docs/nocturne-native-abi.md の §0）は、rustc が `os` で、LLVM が triple の
         // OS で選ぶ。二つが食い違うと、rustc が決めた引数の形と LLVM のレジスターの割り当てが合わない。

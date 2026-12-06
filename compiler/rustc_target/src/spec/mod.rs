@@ -136,7 +136,7 @@ pub enum LinkerFlavor {
     Bpf,
     /// LLVM bitcode linker that can be used as a `self-contained` linker
     Llbc,
-    /// Nocturne の .NOS のリンカー nos-link（Nocturne の docs/nos.md の 6 章）。
+    /// Nocturne の NOS のリンカー nos-link（Nocturne の docs/nos.md の 6 章）。
     Nos,
 }
 
@@ -1253,7 +1253,7 @@ crate::target_spec_enum! {
 }
 
 crate::target_spec_enum! {
-    /// Nocturne の .NOS のイメージが動く空間（Nocturne の docs/nos.md）。nos-link の出力の種類は、これと crate の
+    /// Nocturne のイメージが動く空間（Nocturne の docs/nos.md）。nos-link の出力の種類は、これと crate の
     /// 種類で決まる。
     pub enum NosSpace {
         /// プロセス：実行ファイルは program、dylib・cdylib・proc-macro は library。
@@ -1262,11 +1262,11 @@ crate::target_spec_enum! {
         Kernel = "kernel",
     }
 
-    parse_error_type = ".NOS のイメージの空間";
+    parse_error_type = "イメージの空間";
 }
 
 impl BinaryFormat {
-    /// Returns [`object::BinaryFormat`] for given `BinaryFormat`。.NOS は `None`：そのオブジェクトと添付のデータは、
+    /// Returns [`object::BinaryFormat`] for given `BinaryFormat`。NOS は `None`：そのオブジェクトと添付のデータは、
     /// LLVM のバックエンドが読み書きする（`rustc_codegen_llvm::back::nos`）。
     pub fn to_object(&self) -> Option<object::BinaryFormat> {
         match self {

@@ -262,7 +262,7 @@ impl<'ll, 'tcx> CodegenCx<'ll, 'tcx> {
         } else {
             llvm::set_visibility(lldecl, base::visibility_to_llvm(visibility));
         }
-        // .NOS のイメージがほかのイメージに見せる名前は、エクスポートの印を持つ定義だけ（docs/nos.md の 5.3）。
+        // イメージがほかのイメージに見せる名前は、エクスポートの印を持つ定義だけ（docs/nos.md の 5.3）。
         if exportable
             && crate::nos::is_nos(self)
             && linkage != Linkage::Internal

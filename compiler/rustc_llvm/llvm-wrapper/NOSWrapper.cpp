@@ -1,4 +1,4 @@
-// .NOS（Nocturne の docs/nos.md）の読み書きと、Nocturne の LLVM の IR の印。形式の定義と読み手は LLVM が取り込む
+// NOS（Nocturne の docs/nos.md）の読み書きと、Nocturne の LLVM の IR の印。形式の定義と読み手は LLVM が取り込む
 // Nocturne の common/nos.h・common/nos_read.h の一つだけで、ここはそれを rustc へつなぐ。
 
 #include "LLVMWrapper.h"
@@ -23,7 +23,7 @@ using namespace llvm;
 using llvm::object::NOSFile;
 
 /// 添付の名前 Name の中身 Data だけを持つ .NOBJ（塊の種類 ATTACHED：docs/nos.md の 5.5）を Out に書く。塊は、
-/// 区画の名前を持ち `!exclude` の付いた大域の変数から、LLVM の .NOS の出力が作る。
+/// 区画の名前を持ち `!exclude` の付いた大域の変数から、LLVM の NOS の出力が作る。
 extern "C" bool LLVMRustNOSWriteAttachedObject(LLVMTargetMachineRef TMR,
                                                const char *Name,
                                                size_t NameLen,
@@ -110,7 +110,7 @@ extern "C" bool LLVMRustNOSImageName(const char *Data, size_t Len,
   if (!readNOS(Data, Len, Error, File))
     return false;
   if (!File->isImage()) {
-    RawRustStringOstream(Error) << "not a .NOS image";
+    RawRustStringOstream(Error) << "not a NOS image";
     return false;
   }
   RawRustStringOstream(Name) << File->name();
@@ -131,7 +131,7 @@ extern "C" void LLVMRustNOSSetTable(LLVMValueRef Global, const char *Table,
                     StringRef(Table, TableLen));
 }
 
-/// Name が表の塊になれる表の名前か（docs/nos.md の 5.3）。語彙は読み手（common/nos_read.h）の表の規則で、LLVM の .NOS の
+/// Name が表の塊になれる表の名前か（docs/nos.md の 5.3）。語彙は読み手（common/nos_read.h）の表の規則で、LLVM の NOS の
 /// 出力が表の塊を作る時と同じ NOS::chunkTable で引く。
 extern "C" bool LLVMRustNOSIsTable(const char *Name, size_t NameLen) {
   return NOS::chunkTable(StringRef(Name, NameLen)) != 0;
@@ -264,7 +264,7 @@ static void appendShapeValue(std::string &Out,
     appendShapeWord(Out, Value.Bytes);
     return appendShapeWord(Out, Value.Align);
   }
-  report_fatal_error("unknown .NOS shape value");
+  report_fatal_error("unknown NOS shape value");
 }
 
 /// 関数 Fn の呼び出しの形の印（docs/nos.md の 3.5）。Result が null なら、形の無い印（言語の前の段が作った宣言で、

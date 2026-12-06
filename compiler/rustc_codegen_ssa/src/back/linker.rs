@@ -1703,7 +1703,7 @@ pub(crate) fn exported_symbols(tcx: TyCtxt<'_>, crate_type: CrateType) -> Vec<Sy
     // Preserve the metadata symbol to ensure the metadata section doesn't get removed by the
     // linker. On wasm however the metadata is put in a custom section, to which symbols can't
     // refer, so there is no metadata symbol there. Luckily custom sections are always preserved by
-    // the linker. .NOS のメタデータもイメージの添付のデータで、シンボルからは指せない。
+    // the linker. NOS のメタデータもイメージの添付のデータで、シンボルからは指せない。
     if (crate_type == CrateType::Dylib || crate_type == CrateType::ProcMacro)
         && !tcx.sess.target.is_like_wasm
         && tcx.sess.target.binary_format != BinaryFormat::Nos
@@ -1972,7 +1972,7 @@ impl<'a> Linker for BpfLinker<'a> {
     fn linker_plugin_lto(&mut self) {}
 }
 
-/// Nocturne の .NOS のリンカー nos-link（Nocturne の docs/nos.md の 6 章）。引数は `--名前=値` で、入力は `.NOBJ` と、
+/// Nocturne の NOS のリンカー nos-link（Nocturne の docs/nos.md の 6 章）。引数は `--名前=値` で、入力は `.NOBJ` と、
 /// インポートの相手の `.NLIB`（ドライバーは `.NKRN`）の完全なパスだけである。使われない塊はいつも捨てる。エクスポートは
 /// 定義の印（rustc は既定の可視性の定義に付ける）、インポートは宣言の印で決まるので、名前の一覧は渡さない。
 struct NosLinker<'a> {
@@ -2024,7 +2024,7 @@ impl<'a> Linker for NosLinker<'a> {
             | LinkOutputKind::StaticNoPicExe
             | LinkOutputKind::StaticPicExe => false,
             LinkOutputKind::DynamicDylib | LinkOutputKind::StaticDylib => true,
-            LinkOutputKind::WasiReactorExe => bug!("WASI の reactor は .NOS に無い"),
+            LinkOutputKind::WasiReactorExe => bug!("WASI の reactor は NOS に無い"),
         };
         let kind = match (self.sess.target.nos_space, library) {
             (NosSpace::Process, false) => "program",

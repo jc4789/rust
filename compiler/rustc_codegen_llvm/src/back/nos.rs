@@ -1,4 +1,4 @@
-//! .NOS（Nocturne の docs/nos.md）のオブジェクトとイメージの、rustc の側。形式を読み書きするのは LLVM（その .NOS の
+//! NOS（Nocturne の docs/nos.md）のオブジェクトとイメージの、rustc の側。形式を読み書きするのは LLVM（その NOS の
 //! 出力と、Nocturne の木の common/nos_read.h の読み手）で、ここはそれを rustc の流れにつなぐ。
 //!
 //! - rlib と静的なライブラリーは、入力の .NOBJ を nos-link の部分リンクでまとめた一つの .NOBJ（5.5）。アーカイブの
@@ -100,7 +100,7 @@ pub(crate) fn create_wrapper_file(
     (object, MetadataPosition::First)
 }
 
-/// メタデータの読み手。.NOS の target では、rlib と dylib のメタデータを添付のデータから読み、ほかの target は
+/// メタデータの読み手。NOS の target では、rlib と dylib のメタデータを添付のデータから読み、ほかの target は
 /// 既定の読み手に任せる。
 pub(crate) struct LlvmMetadataLoader;
 

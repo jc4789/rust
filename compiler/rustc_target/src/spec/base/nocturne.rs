@@ -1,6 +1,6 @@
 //! Nocturne：自前のネイティブ ABI（Nocturne の docs/nocturne-native-abi.md）を持つ OS。`families` は空。
 //!
-//! オブジェクトとイメージは .NOS（Nocturne の docs/nos.md）。rustc は nos-link を直に起こす。rlib は crate の全部の
+//! オブジェクトと実行ファイルとライブラリーは NOS の形式（Nocturne の docs/nos.md）。rustc は nos-link を直に起こす。rlib は crate の全部の
 //! オブジェクトを部分リンクした一つの .NOBJ で、メタデータは添付の塊 `rustc` に入れる（5.5）。プロセスのイメージは中核の
 //! ライブラリー `core.NLIB` をインポートし、Rust の `std` と panic のランタイムは一つの `rust.NLIB`（std の dylib）に
 //! まとめる（3.8：`LANGUAGES` の印 "Rust" を持つイメージは、一つの番地の空間に一つ）。
@@ -43,8 +43,9 @@ pub(crate) fn opts() -> TargetOptions {
         has_thread_local: true,
         // スレッドごとのデータはエクスポートにならない（docs/nos.md の 3.6）。
         dll_tls_export: false,
-        // 同じオブジェクトをプログラムにもライブラリーにも結ぶ：スレッドごとのデータは、イメージの番号の語
-        // `thread_index` から引く形（3.6）。
+        // rlib と dylib はライブラリーにも結びうるので、スレッドごとのデータは、ファイルの番号の語 `thread_index` から
+        // 引く形（3.6）。プログラム（実行ファイル）だけを出す組みは、区画の中の決まった位置で引く（rustc_codegen_llvm の
+        // context.rs）。
         relocation_model: RelocModel::Pic,
         tls_model: TlsModel::GeneralDynamic,
         position_independent_executables: true,
