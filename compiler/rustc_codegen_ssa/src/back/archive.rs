@@ -168,6 +168,9 @@ pub trait ArchiveBuilderBuilder {
         outdir: &Path,
         bundled_lib_file_names: &FxIndexSet<Symbol>,
     ) -> Result<(), ExtractBundledLibsError<'a>> {
+        if bundled_lib_file_names.is_empty() {
+            return Ok(());
+        }
         let archive_map = unsafe {
             Mmap::map(
                 File::open(rlib)

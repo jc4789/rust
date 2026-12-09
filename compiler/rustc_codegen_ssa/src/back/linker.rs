@@ -1989,7 +1989,11 @@ impl<'a> NosLinker<'a> {
         let file = if verbatim {
             name.to_string()
         } else {
-            format!("{}{name}{}", self.sess.target.dll_prefix, self.sess.target.dll_suffix)
+            let suffix = match self.sess.target.nos_space {
+                NosSpace::Kernel => ".NKRN",
+                NosSpace::Process => self.sess.target.dll_suffix.as_ref(),
+            };
+            format!("{}{name}{suffix}", self.sess.target.dll_prefix)
         };
         // native のライブラリーは -L の include_path より先に来る：コマンドの行の -L からも引く
         let cli: Vec<PathBuf> = self
