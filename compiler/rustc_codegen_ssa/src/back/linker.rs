@@ -163,7 +163,7 @@ pub(crate) fn get_linker<'a>(
         LinkerFlavor::Bpf => Box::new(BpfLinker { cmd, sess }) as Box<dyn Linker>,
         LinkerFlavor::Llbc => Box::new(LlbcLinker { cmd, sess }) as Box<dyn Linker>,
         LinkerFlavor::Nos => {
-            Box::new(NosLinker { cmd, sess, crate_name, search_dirs: Vec::new() }) as Box<dyn Linker>
+            Box::new(NosLinker { cmd, sess, crate_name, search_dirs: Vec::new(), out: None }) as Box<dyn Linker>
         }
     }
 }
@@ -1982,6 +1982,8 @@ struct NosLinker<'a> {
     crate_name: Symbol,
     /// 名前で引くライブラリーを探すフォルダー（`-L`）。nos-link はフォルダーを探さないので、rustc が完全なパスにする。
     search_dirs: Vec<PathBuf>,
+    /// イメージの出力先。デバッグ情報はその隣の `.NDBG`（docs/nos.md の 10 章）。
+    out: Option<PathBuf>,
 }
 
 impl<'a> NosLinker<'a> {
@@ -2071,6 +2073,7 @@ impl<'a> Linker for NosLinker<'a> {
         let mut arg = OsString::from("--out=");
         arg.push(path);
         self.link_arg(arg);
+        self.out = Some(path.to_path_buf());
     }
 
     fn add_object(&mut self, path: &Path) {
@@ -2100,7 +2103,17 @@ impl<'a> Linker for NosLinker<'a> {
 
     fn ehcont_guard(&mut self) {}
 
-    fn debuginfo(&mut self, _strip: Strip, _: &[PathBuf]) {}
+    // デバッグ情報はイメージに入れず、隣の .NDBG に置く（docs/nos.md の 10 章）。link.rs は出力先を先に渡す。
+    fn debuginfo(&mut self, strip: Strip, _: &[PathBuf]) {
+        if strip != Strip::None || self.sess.opts.debuginfo == DebugInfo::None {
+            return;
+        }
+        if let Some(out) = &self.out {
+            let mut arg = OsString::from("--debug-out=");
+            arg.push(out.with_extension("NDBG"));
+            self.link_arg(arg);
+        }
+    }
 
     fn no_crt_objects(&mut self) {}
 
