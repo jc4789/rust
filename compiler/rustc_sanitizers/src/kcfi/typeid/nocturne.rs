@@ -5,10 +5,10 @@
 //! 書く。C と C++ の同じ宣言と同じ文字列になるので、C の関数へのポインターで Rust の関数を呼べ、その逆もできる。Rust の
 //! 呼び方の関数は Rust の中だけで呼ばれるので、Rust の型の符号（`itanium_cxx_abi`）を使う。
 
-use rustc_abi::{BackendRepr, CanonAbi, X86Call};
+use rustc_abi::{BackendRepr, CanonAbi, Primitive, X86Call};
 use rustc_data_structures::fx::FxHashMap;
 use rustc_middle::ty::print::with_no_trimmed_paths;
-use rustc_middle::ty::{self, FloatTy, Instance, IntTy, Ty, TyCtxt, TypingEnv, UintTy};
+use rustc_middle::ty::{self, FloatTy, Instance, Ty, TyCtxt, TypingEnv};
 use rustc_span::sym;
 use rustc_target::callconv::{ArgAbi, FnAbi};
 
@@ -41,7 +41,7 @@ pub fn function_type<'tcx>(
 enum CType {
     /// 基本の型。後ろの参照の表に入らない。
     Basic(&'static str),
-    /// 名前の付いた構造体、共用体、列挙（`t(` 長さ `:` 名前 `)`）。C に同じ型の無い Rust の型は、Rust の型の名前を
+    /// 名前の付いた構造体と共用体（`t(` 長さ `:` 名前 `)`）。C に同じ型の無い Rust の型は、Rust の型の名前を
     /// 名前にする。
     Named(String),
     Const(Box<CType>),
@@ -152,26 +152,12 @@ impl<'tcx> Encoder<'tcx> {
         self.next += 1;
     }
 
-    /// Rust の型を、同じ値を同じに渡す C の型にする（整数の幅の名前は Nocturne の C の型：`int64_t` は `long`、
-    /// `size_t` は `unsigned long`）。
+    /// Rust の型を、同じ値を同じに渡す C の型にする（整数は幅と符号：`integer`）。
     fn c_type(&self, ty: Ty<'tcx>) -> CType {
         match *ty.kind() {
             ty::Bool => CType::Basic("bool"),
             ty::Char => CType::Basic("u32"),
-            ty::Int(int) => CType::Basic(match int {
-                IntTy::I8 => "s8",
-                IntTy::I16 => "i16",
-                IntTy::I32 => "i32",
-                IntTy::I64 | IntTy::Isize => "long",
-                IntTy::I128 => "i128",
-            }),
-            ty::Uint(uint) => CType::Basic(match uint {
-                UintTy::U8 => "u8",
-                UintTy::U16 => "u16",
-                UintTy::U32 => "u32",
-                UintTy::U64 | UintTy::Usize => "ulong",
-                UintTy::U128 => "u128",
-            }),
+            ty::Int(_) | ty::Uint(_) => self.integer(ty),
             ty::Float(FloatTy::F16) => CType::Basic("f16"),
             ty::Float(FloatTy::F32) => CType::Basic("f32"),
             ty::Float(FloatTy::F64) => CType::Basic("f64"),
@@ -232,10 +218,6 @@ impl<'tcx> Encoder<'tcx> {
                     })
                     .find(|&field| !self.is_zst(field));
                 match field {
-                    // 整数一つを包む構造体は C の列挙の写し（scripts/rustbind.py の newtype）：C と同じく名前で
-                    Some(field) if adt.is_struct() && matches!(field.kind(), ty::Int(_) | ty::Uint(_)) => {
-                        CType::Named(self.tcx.item_name(adt.did()).to_string())
-                    }
                     Some(field) => self.c_type(field),
                     None => CType::Basic("void"),
                 }
@@ -244,11 +226,35 @@ impl<'tcx> Encoder<'tcx> {
                 let (count, element) = ty.simd_size_and_type(self.tcx);
                 CType::Vector(count, Box::new(self.c_type(element)))
             }
-            ty::Adt(adt, _) if adt.repr().c() || (adt.is_enum() && adt.is_payloadfree()) => {
-                CType::Named(self.tcx.item_name(adt.did()).to_string())
-            }
+            // 値を持たない列挙は、C の列挙と同じく値の整数の型。
+            ty::Adt(adt, _) if adt.is_enum() && adt.is_payloadfree() => self.integer(ty),
+            ty::Adt(adt, _) if adt.repr().c() => CType::Named(self.tcx.item_name(adt.did()).to_string()),
             _ => self.rust_named(ty),
         }
+    }
+
+    /// 整数の値の型（整数と、値を持たない列挙）を、幅と符号で：`s8`、`u8`、`i16`…`i128`、`u16`…`u128`（C の側も同じ。
+    /// `char` と `int` と `long` の区別、列挙の名前を持たない）。
+    fn integer(&self, ty: Ty<'tcx>) -> CType {
+        let Some(BackendRepr::Scalar(scalar)) = self.layout(ty).map(|layout| layout.backend_repr) else {
+            return self.rust_named(ty);
+        };
+        let Primitive::Int(integer, signed) = scalar.primitive() else {
+            return self.rust_named(ty);
+        };
+        CType::Basic(match (integer.size().bits(), signed) {
+            (8, true) => "s8",
+            (8, false) => "u8",
+            (16, true) => "i16",
+            (16, false) => "u16",
+            (32, true) => "i32",
+            (32, false) => "u32",
+            (64, true) => "i64",
+            (64, false) => "u64",
+            (128, true) => "i128",
+            (128, false) => "u128",
+            _ => return self.rust_named(ty),
+        })
     }
 
     /// C に同じ型の無い Rust の型：Rust の型の名前を名前にした型。両方の側が Rust なので、同じ型は同じ名前になる。
