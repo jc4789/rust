@@ -33,7 +33,7 @@ pub(crate) fn opts() -> TargetOptions {
         // 無く、起動の欄を start の関数へ渡す。中核のライブラリーは入口を照らす間接の呼び出しで呼ぶので、入口は C の宣言の CFI の識別子を持つ（§0
         // 「前向きの CFI」）。
         entry_name: "n_process_entry".into(),
-        entry_cfi_encoding: Some("f(*c:t(15:n_startup_frame))->long".into()),
+        entry_cfi_encoding: Some("f(*c:t(15:n_startup_frame))->i64".into()),
         entry_frame: true,
         main_needs_argc_argv: false,
         // 全部の間接の呼び出しを、関数の型の識別子で照らす（§0「前向きの CFI」）。
