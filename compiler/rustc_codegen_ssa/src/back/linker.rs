@@ -2004,7 +2004,7 @@ impl<'a> NosLinker<'a> {
             .cli_search_paths(rustc_session::search_paths::PathKind::Native)
             .map(|p| p.dir.to_path_buf())
             .collect();
-        // Nocturne の上で動く rustc は、最後に OS のライブラリーのフォルダーを探す（clang の既定の SDK の隣と同じ）。
+        // Nocturne の上で動く rustc は、最後に OS のライブラリーのフォルダーを探す（tsuki の既定の SDK の隣と同じ）。
         let system: &[PathBuf] =
             if cfg!(target_os = "nocturne") { &[PathBuf::from(r"C:\Nocturne\Libraries")] } else { &[] };
         let dirs = self.search_dirs.iter().chain(cli.iter()).chain(system.iter());

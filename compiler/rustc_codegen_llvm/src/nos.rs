@@ -156,7 +156,7 @@ pub(crate) fn set_import(value: &Value, library: &str) {
     unsafe { llvm::LLVMRustNOSSetImport(value, library.as_ptr().cast(), library.len()) };
 }
 
-/// 名前 `table` のイメージの表の塊にする（clang の [[nocturne::table]]）。
+/// 名前 `table` のイメージの表の塊にする（tsuki の [[nocturne::table]]）。
 pub(crate) fn set_table(global: &Value, table: &str) {
     unsafe { llvm::LLVMRustNOSSetTable(global, table.as_ptr().cast(), table.len()) };
 }

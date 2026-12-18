@@ -13,7 +13,7 @@ pub(crate) fn target() -> Target {
         arch: Arch::X86_64,
         data_layout: "e-m:e-p272:64:64-i64:64-i128:128-n8:16:32:64-S128".into(),
         options: TargetOptions {
-            // 命令の下限は x86-64-v3 と FSGSBASE（clang の Nocturne の既定と同じ。下限の名前は Nocturne の
+            // 命令の下限は x86-64-v3 と FSGSBASE（tsuki の Nocturne の既定と同じ。下限の名前は Nocturne の
             // common/x86_64/cpu_baseline.h）。下限の上の命令は、CPU の申告で選ぶ関数の任意の道
             // （`#[target_feature]`）の中だけに出る。
             cpu: "x86-64-v3".into(),
