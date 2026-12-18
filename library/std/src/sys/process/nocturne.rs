@@ -219,18 +219,22 @@ impl Command {
             ptr::write(
                 raw.add(head_len).cast::<StdLaunchPayload>(),
                 StdLaunchPayload {
+                    args: libc::n_frame_slice {
                         at: if arguments.is_empty() { 0 } else { args_at as u64 },
                         count: arguments.len() as u64,
                     },
+                    env: libc::n_frame_slice {
                         at: if environment.is_empty() { 0 } else { env_at as u64 },
                         count: environment.len() as u64,
                     },
+                    cwd: libc::n_frame_slice {
                         at: if folder.is_empty() { 0 } else { cwd_at as u64 },
                         count: folder.len() as u64,
                     },
                     stdin_idx,
                     stdout_idx,
                     stderr_idx,
+                    passed: libc::n_frame_slice {
                         at: if passed_pairs.is_empty() { 0 } else { passed_at as u64 },
                         count: passed_pairs.len() as u64,
                     },

@@ -88,6 +88,7 @@ impl Mmap {
                 offset: 0,
                 cache: 0,
                 numa: 0,
+                ranges: libc::n_frame_slice::default(),
             },
             handle: h,
         };

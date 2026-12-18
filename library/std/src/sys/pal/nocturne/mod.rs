@@ -133,15 +133,19 @@ pub fn query_frame(
     }
 }
 
+/// `query_frame` で受けたフレームの `n_frame_slice`（要素 1 byte）のバイト列を写す。
+pub fn frame_slice_bytes(frame: *const libc::n_frame, slice: libc::n_frame_slice) -> io::Result<Vec<u8>> {
     if slice.count == 0 {
         return Ok(Vec::new());
     }
+    if !unsafe { libc::n_frame_slice_fits(frame, slice, 1) } {
         return Err(error_code(libc::N_ERR_CORRUPT));
     }
     let t = unsafe { libc::n_frame_text(frame, slice) };
     if t.utf8_ptr.is_null() || t.byte_len == 0 {
         return Ok(Vec::new());
     }
+    // SAFETY: n_frame_slice_fits でフレーム内に収まることを確かめた。
     let bytes = unsafe { crate::slice::from_raw_parts(t.utf8_ptr, t.byte_len as usize) };
     Ok(bytes.to_vec())
 }
@@ -157,6 +161,7 @@ pub fn handle_type_name(handle: libc::n_handle) -> io::Result<Vec<u8>> {
         return Err(error_code(libc::N_ERR_CORRUPT));
     }
     let ans = unsafe { &*libc::n_frame_payload(frame).cast::<libc::n_type_answer>() };
+    frame_slice_bytes(frame, ans.name)
 }
 
 /// ストアのノード・ファイルの表示パス（問い `"path"`）。
@@ -170,6 +175,7 @@ pub fn handle_path(handle: libc::n_handle) -> io::Result<Vec<u8>> {
         return Err(error_code(libc::N_ERR_CORRUPT));
     }
     let ans = unsafe { &*libc::n_frame_payload(frame).cast::<libc::n_store_path>() };
+    frame_slice_bytes(frame, ans.path)
 }
 
 /// `completion_queue` を作る（返される添付の section ハンドルは使わないので閉じる）。
@@ -254,13 +260,17 @@ pub const STD_LAUNCH_SCHEMA: libc::n_schema =
 #[derive(Copy, Clone, Default)]
 pub struct StdLaunchPayload {
     /// NUL 区切りの引数バイト列。
+    pub args: libc::n_frame_slice,
     /// NUL 区切りの `"名前=値"` 環境変数バイト列。
+    pub env: libc::n_frame_slice,
     /// 初期作業ディレクトリーの完全パス（UTF-8）。空なら `program` のパス。
+    pub cwd: libc::n_frame_slice,
     /// 1-based の添付ハンドル番号（0 は無し）。
     pub stdin_idx: u64,
     pub stdout_idx: u64,
     pub stderr_idx: u64,
     /// `[u64; 2]` の並び：`(子の番号, 1-based 添付ハンドル番号)`。
+    pub passed: libc::n_frame_slice,
 }
 
 /// `user/runtime/include/nocturne/core/command.h` の起動・出力・完了スキーマ。
@@ -281,6 +291,8 @@ const N_COMMAND_ARG_FLAG: u64 = 5;
 #[derive(Copy, Clone)]
 struct CommandArg {
     kind: u64,
+    name: libc::n_frame_slice,
+    text: libc::n_frame_slice,
     number: i64,
     handle: u64,
     flags: u64,
@@ -290,7 +302,9 @@ struct CommandArg {
 #[derive(Copy, Clone)]
 struct CommandStart {
     flags: u64,
+    args: libc::n_frame_slice,
     cwd: u64,
+    cwd_path: libc::n_frame_slice,
     out: u64,
     r#in: u64,
     ctrl: u64,
@@ -384,10 +398,13 @@ fn parse_startup_info() -> StartupInfo {
             && unsafe { (*frame).payload_bytes } >= size_of::<StdLaunchPayload>() as u64
         {
             let p = unsafe { &*libc::n_frame_payload(frame).cast::<StdLaunchPayload>() };
+            if let Ok(raw_args) = frame_slice_bytes(frame, p.args) {
                 info.args = split_nul_items(&raw_args);
             }
+            if let Ok(raw_env) = frame_slice_bytes(frame, p.env) {
                 info.env = parse_env_items(&raw_env);
             }
+            if let Ok(cwd) = frame_slice_bytes(frame, p.cwd) {
                 if !cwd.is_empty() {
                     info.initial_cwd = Some(cwd);
                 }
@@ -402,6 +419,7 @@ fn parse_startup_info() -> StartupInfo {
                 info.args.push(exe.clone());
             }
             let cs = unsafe { &*libc::n_frame_payload(frame).cast::<CommandStart>() };
+            if let Ok(cwd) = frame_slice_bytes(frame, cs.cwd_path) {
                 if !cwd.is_empty() {
                     info.initial_cwd = Some(cwd);
                 }
@@ -425,16 +443,19 @@ fn parse_startup_info() -> StartupInfo {
                 };
                 for item in items {
                     if item.kind == N_COMMAND_ARG_FLAG {
+                        if let Ok(name) = frame_slice_bytes(frame, item.name) {
                             if !name.is_empty() {
                                 info.args.push(name);
                             }
                         }
+                        if let Ok(val) = frame_slice_bytes(frame, item.text) {
                             if !val.is_empty() {
                                 info.args.push(val);
                             }
                         }
                     } else if item.kind == N_COMMAND_ARG_NUMBER {
                         info.args.push(crate::format!("{}", item.number).into_bytes());
+                    } else if let Ok(text) = frame_slice_bytes(frame, item.text) {
                         if !text.is_empty() {
                             info.args.push(text);
                         } else if let Some(h) = attached_handle(start, item.handle) {
@@ -454,6 +475,7 @@ fn parse_startup_info() -> StartupInfo {
                 info.args.push(exe.clone());
             }
             let p = unsafe { &*libc::n_frame_payload(frame).cast::<libc::n_program_action>() };
+            if let Ok(action) = frame_slice_bytes(frame, p.action) {
                 if !action.is_empty() {
                     info.args.push(action);
                 }
@@ -476,6 +498,7 @@ fn parse_startup_info() -> StartupInfo {
                     )
                 };
                 for item in items {
+                    if let Ok(path) = frame_slice_bytes(frame, item.path) {
                         if !path.is_empty() {
                             info.args.push(path);
                             continue;
@@ -489,6 +512,7 @@ fn parse_startup_info() -> StartupInfo {
                             }
                         }
                     }
+                    if let Ok(addr) = frame_slice_bytes(frame, item.address) {
                         if !addr.is_empty() {
                             info.args.push(addr);
                         }
@@ -790,6 +814,7 @@ pub fn open_store_at(
             raw.add(head_len).cast::<libc::n_store_open>(),
             libc::n_store_open {
                 flags,
+                type_: libc::n_frame_slice {
                     at: if ty.is_empty() { 0 } else { (head_len + fixed_len) as u64 },
                     count: ty.len() as u64,
                 },
