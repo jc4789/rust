@@ -1,11 +1,9 @@
 //! NOS（Nocturne の docs/nos.md）の target の、コード生成の印：エクスポートとインポート（5.2、5.3）、呼び出しの形
 //! （3.5）、前向きの CFI の識別子（docs/nocturne-native-abi.md の §0）。
 
-use std::path::PathBuf;
-
 use rustc_abi::CanonAbi;
 use rustc_crate_store::LinkagePreference;
-use rustc_hir::def_id::{CrateNum, DefId};
+use rustc_hir::def_id::{CrateNum, DefId, LOCAL_CRATE};
 use rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrs;
 use rustc_middle::ty::{Instance, Ty};
 use rustc_sanitizers::kcfi::typeid::nocturne as forward_cfi;
@@ -14,7 +12,6 @@ use rustc_target::callconv::FnAbi;
 use rustc_target::callconv::nocturne::{self as abi, ShapeValue};
 use rustc_target::spec::BinaryFormat;
 
-use crate::back::nos::image_name;
 use crate::context::CodegenCx;
 use crate::llvm::{self, NOSShapeKind, NOSShapeValue, Value};
 
@@ -111,11 +108,12 @@ fn shape_value(value: ShapeValue) -> NOSShapeValue {
     }
 }
 
-/// 名前 `def_id` の宣言を取り込むライブラリーのイメージの名前。この crate の中で定義する物と、静的に結ぶ物は `None`。
+/// 名前 `def_id` の宣言を取り込むライブラリーのイメージの名前。この crate の中で定義する物と、この crate と同じ
+/// イメージに入る物は `None`。
 ///
 /// - `#[link]` の共有のライブラリー（`kind = "dylib"`）の外の項目：そのライブラリー。
 /// - ほかの crate が持つ項目（`upstream` はコードを持つ crate：汎用の関数は実体を作った crate、外の項目は宣言した
-///   crate）：その crate を持つ dylib（その crate 自身の dylib か、その crate を静的に含む dylib）。
+///   crate）：その crate が入るイメージ（`provider`）。この crate が入るイメージと同じなら、インポートにしない。
 pub(crate) fn import_library(
     cx: &CodegenCx<'_, '_>,
     def_id: DefId,
@@ -129,25 +127,21 @@ pub(crate) fn import_library(
     libraries.entry(krate).or_insert_with(|| provider(cx, krate)).clone()
 }
 
-/// crate `krate` を持つ dylib のイメージの名前。
+/// crate `krate` が入る、この crate のイメージの外のイメージの名前：その crate のイメージ（`nos_image`）か、その crate
+/// を静的に含む dylib のイメージ。crate のメタデータで決める。組みの道具が rustc に渡すファイル（メタデータだけか、
+/// dylib もか）にも、この crate が std を使うかにも依らない。
 fn provider(cx: &CodegenCx<'_, '_>, krate: CrateNum) -> Option<String> {
     let tcx = cx.tcx;
-    let dylib = |krate: CrateNum| -> Option<PathBuf> {
-        tcx.used_crate_source(krate).dylib.clone()
-    };
-    let path = dylib(krate).or_else(|| {
+    let image = tcx.nos_image(krate).or_else(|| {
         tcx.crates(()).iter().find_map(|&container| {
-            let path = dylib(container)?;
+            let image = tcx.nos_image(container)?;
             tcx.dylib_dependency_formats(container)
                 .iter()
                 .any(|&(dep, linkage)| dep == krate && linkage == LinkagePreference::RequireStatic)
-                .then_some(path)
+                .then_some(image)
         })
     })?;
-    match image_name(&path) {
-        Ok(name) => Some(name),
-        Err(error) => tcx.dcx().fatal(error),
-    }
+    (tcx.nos_image(LOCAL_CRATE) != Some(image)).then(|| image.to_string())
 }
 
 /// 言語のランタイムの項（lang item `eh_language` の static）を、イメージの表 LANGUAGES の項にする（docs/nos.md の

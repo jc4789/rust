@@ -55,24 +55,6 @@ pub(crate) fn find_attached<'a>(data: &'a [u8], name: &str) -> Result<Option<&'a
     }
 }
 
-/// イメージの頭の名前。ほかのイメージは、これをライブラリーの名前としてインポートする。
-pub(crate) fn image_name(path: &Path) -> Result<String, String> {
-    let file =
-        File::open(path).map_err(|e| format!("failed to open '{}': {e}", path.display()))?;
-    let data = unsafe { Mmap::map(file) }
-        .map_err(|e| format!("failed to mmap '{}': {e}", path.display()))?;
-    let mut ok = false;
-    let mut error = String::new();
-    let name = llvm::build_string(|name| {
-        error = llvm::build_string(|error| {
-            ok = unsafe { llvm::LLVMRustNOSImageName(data.as_ptr(), data.len(), name, error) };
-        })
-        .unwrap_or_default();
-    })
-    .map_err(|_| format!("the image name of '{}' is not UTF-8", path.display()))?;
-    if ok { Ok(name) } else { Err(format!("'{}': {error}", path.display())) }
-}
-
 /// 添付の名前 `name` の中身 `data` だけを持つ .NOBJ。rlib のメンバーにするデータを包む。
 pub(crate) fn create_wrapper_file(
     sess: &Session,

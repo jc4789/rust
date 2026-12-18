@@ -775,6 +775,12 @@ impl Session {
         self.opts.cg.prefer_dynamic || self.target.prefer_dynamic
     }
 
+    /// NOS：名前 `crate_name` の crate を結んだイメージの名前（ほかのイメージは、これをライブラリーの名前として
+    /// インポートする）。既定は crate の名前で、`-Z nos-image-name=` で変える。
+    pub fn nos_image_name(&self, crate_name: Symbol) -> Symbol {
+        self.opts.unstable_opts.nos_image_name.as_deref().map_or(crate_name, Symbol::intern)
+    }
+
     /// Check whether this compile session and crate type use static crt.
     pub fn crt_static(&self, crate_type: Option<CrateType>) -> bool {
         if !self.target.crt_static_respected {

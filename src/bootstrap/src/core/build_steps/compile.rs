@@ -516,6 +516,100 @@ fn compiler_rt_for_profiler(builder: &Builder<'_>) -> PathBuf {
     builder.src.join("src/llvm-project/compiler-rt")
 }
 
+/// Nocturne：Rust のランタイムのイメージ rust（std の dylib）に入る crate の名前：std と、std が普通の依存で依存する
+/// crate の全部。`features` で組む時の、`target` 向けの依存のグラフ（`cargo metadata`）から求める。
+fn nos_runtime_crates(
+    builder: &Builder<'_>,
+    compiler: Compiler,
+    target: TargetSelection,
+    features: &str,
+) -> Vec<String> {
+    #[derive(Deserialize)]
+    struct Metadata {
+        packages: Vec<Package>,
+        resolve: Resolve,
+    }
+    #[derive(Deserialize)]
+    struct Package {
+        id: String,
+        name: String,
+        targets: Vec<Target>,
+    }
+    #[derive(Deserialize)]
+    struct Target {
+        name: String,
+        kind: Vec<String>,
+    }
+    #[derive(Deserialize)]
+    struct Resolve {
+        nodes: Vec<Node>,
+    }
+    #[derive(Deserialize)]
+    struct Node {
+        id: String,
+        deps: Vec<NodeDep>,
+    }
+    #[derive(Deserialize)]
+    struct NodeDep {
+        pkg: String,
+        dep_kinds: Vec<DepKind>,
+    }
+    #[derive(Deserialize)]
+    struct DepKind {
+        kind: Option<String>,
+    }
+
+    if builder.config.dry_run() {
+        return Vec::new();
+    }
+    // 対象の cfg は、対象を知る rustc（この std を組む rustc）に聞く。
+    let mut cargo = command(&builder.initial_cargo);
+    builder.add_rustc_lib_path(compiler, &mut cargo);
+    cargo
+        .env("RUSTC_BOOTSTRAP", "1")
+        .env("RUSTC", builder.rustc(compiler))
+        .args(["metadata", "--format-version", "1", "--filter-platform"])
+        .arg(target.rustc_target_arg())
+        .arg("--features")
+        .arg(features)
+        .arg("--manifest-path")
+        .arg(builder.src.join("library/sysroot/Cargo.toml"));
+    if builder.config.locked_deps {
+        cargo.arg("--locked");
+    }
+    let output = cargo.run_capture_stdout(builder).stdout();
+    let Metadata { packages, resolve } = t!(serde_json::from_str(&output));
+
+    let library = |package: &Package| {
+        package
+            .targets
+            .iter()
+            .find(|target| target.kind.iter().any(|kind| matches!(&**kind, "lib" | "rlib" | "dylib")))
+            .map(|target| target.name.replace('-', "_"))
+    };
+    let nodes: HashMap<&str, &Node> = resolve.nodes.iter().map(|node| (&*node.id, node)).collect();
+    let std = packages
+        .iter()
+        .find(|package| package.name == "std")
+        .unwrap_or_else(|| panic!("the package std is not in the dependency graph of library/sysroot"));
+    let mut seen = HashSet::from([&*std.id]);
+    let mut pending = vec![&*std.id];
+    while let Some(id) = pending.pop() {
+        for dep in &nodes[id].deps {
+            if dep.dep_kinds.iter().any(|kind| kind.kind.is_none()) && seen.insert(&*dep.pkg) {
+                pending.push(&*dep.pkg);
+            }
+        }
+    }
+    let mut crates: Vec<String> = packages
+        .iter()
+        .filter(|package| seen.contains(&*package.id))
+        .filter_map(library)
+        .collect();
+    crates.sort();
+    crates
+}
+
 /// Configure cargo to compile the standard library, adding appropriate env vars
 /// and such.
 pub fn std_cargo(
@@ -657,6 +751,11 @@ pub fn std_cargo(
     } else {
         features += &builder.std_features(target);
         features.push_str(compiler_builtins_c_feature);
+
+        if target.ends_with("-nocturne") {
+            let crates = nos_runtime_crates(builder, cargo.compiler(), target, &features);
+            cargo.env("RUSTC_NOS_RUNTIME_CRATES", crates.join(","));
+        }
 
         cargo
             .arg("--features")

@@ -584,6 +584,14 @@ rustc_queries! {
         separate_provide_extern
     }
 
+    /// NOS：crate のコードが入るイメージの名前：`-Z nos-image-name=` で渡した名前か、dylib にする crate の名前。
+    /// どちらでもない crate（使う側のイメージに静的に結ぶ rlib）は `None`。ほかのイメージに入る crate は、この
+    /// crate の項目をその名前のライブラリーからインポートする。
+    query nos_image(_: CrateNum) -> Option<Symbol> {
+        desc { "getting the name of the NOS image the crate's code links into" }
+        separate_provide_extern
+    }
+
     /// Checks whether a type is representable or infinitely sized
     //
     // Infinitely sized types will cause a cycle. The query's `handle_cycle_error_fn` will print

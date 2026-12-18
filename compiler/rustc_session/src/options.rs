@@ -2769,6 +2769,9 @@ options! {
         "do not use unique names for text and data sections when -Z function-sections is used"),
     normalize_docs: bool = (false, parse_bool, [TRACKED],
         "normalize associated items in rustdoc when generating documentation"),
+    nos_image_name: Option<String> = (None, parse_opt_string, [TRACKED],
+        "the name of the NOS image this crate's code links into, which other images import it by \
+        (default: the crate name for a dylib, the image of whatever links it for an rlib)"),
     offload: Vec<crate::config::Offload> = (Vec::new(), parse_offload, [TRACKED],
         "a list of offload flags to enable
         Mandatory setting:

@@ -45,6 +45,7 @@ use rustc_session::{IncrCompSession, Session};
 use rustc_span::def_id::{CRATE_DEF_ID, DefPathHash, StableCrateId};
 use rustc_span::{DUMMY_SP, Ident, Span, Symbol, bug, kw, sym};
 use rustc_structures::{CrateType, Limit};
+use rustc_target::spec::BinaryFormat;
 use rustc_type_ir::TyKind::*;
 pub use rustc_type_ir::lift::Lift;
 use rustc_type_ir::{
@@ -3022,6 +3023,15 @@ impl<'tcx> TyCtxt<'tcx> {
 
 pub fn provide(providers: &mut Providers) {
     providers.is_panic_runtime = |tcx, LocalCrate| find_attr!(tcx, crate, PanicRuntime);
+    providers.nos_image = |tcx, LocalCrate| {
+        if tcx.sess.target.binary_format != BinaryFormat::Nos {
+            return None;
+        }
+        let named = tcx.sess.opts.unstable_opts.nos_image_name.as_deref().map(Symbol::intern);
+        named.or_else(|| {
+            tcx.crate_types().contains(&CrateType::Dylib).then(|| tcx.crate_name(LOCAL_CRATE))
+        })
+    };
     providers.is_compiler_builtins = |tcx, LocalCrate| find_attr!(tcx, crate, CompilerBuiltins);
     providers.has_panic_handler = |tcx, LocalCrate| {
         // We want to check if the panic handler was defined in this crate

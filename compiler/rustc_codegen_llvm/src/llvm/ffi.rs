@@ -1095,6 +1095,7 @@ unsafe extern "C" {
     pub(crate) fn LLVMSetVisibility(Global: &Value, Viz: Visibility);
     pub(crate) fn LLVMGetAlignment(Global: &Value) -> c_uint;
     pub(crate) fn LLVMSetAlignment(Global: &Value, Bytes: c_uint);
+    pub(crate) fn LLVMGetDLLStorageClass(V: &Value) -> DLLStorageClass;
     pub(crate) fn LLVMSetDLLStorageClass(V: &Value, C: DLLStorageClass);
     pub(crate) fn LLVMGlobalGetValueType(Global: &Value) -> &Type;
 
@@ -2745,12 +2746,6 @@ unsafe extern "C" {
         Size: &mut size_t,
         Error: &RustString,
     ) -> NOSLookup;
-    pub(crate) fn LLVMRustNOSImageName(
-        Data: *const u8,
-        Len: size_t,
-        Name: &RustString,
-        Error: &RustString,
-    ) -> bool;
     pub(crate) fn LLVMRustNOSSetImport(Value: &Value, Library: *const c_char, LibraryLen: size_t);
     pub(crate) fn LLVMRustNOSSetLibcallImports<'ll>(M: Module<'ll>, Library: *const c_char, LibraryLen: size_t);
     pub(crate) fn LLVMRustNOSSetTable(Global: &Value, Table: *const c_char, TableLen: size_t);

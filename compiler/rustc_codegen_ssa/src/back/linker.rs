@@ -1978,7 +1978,7 @@ impl<'a> Linker for BpfLinker<'a> {
 struct NosLinker<'a> {
     cmd: Command,
     sess: &'a Session,
-    /// イメージの名前の既定（ほかのイメージがインポートする名前）。`-Clink-arg=--name=` で変える。
+    /// イメージの名前（`Session::nos_image_name`）の元。
     crate_name: Symbol,
     /// 名前で引くライブラリーを探すフォルダー（`-L`）。nos-link はフォルダーを探さないので、rustc が完全なパスにする。
     search_dirs: Vec<PathBuf>,
@@ -2004,7 +2004,11 @@ impl<'a> NosLinker<'a> {
             .cli_search_paths(rustc_session::search_paths::PathKind::Native)
             .map(|p| p.dir.to_path_buf())
             .collect();
-        match self.search_dirs.iter().chain(cli.iter()).map(|dir| dir.join(&file)).find(|path| path.is_file()) {
+        // Nocturne の上で動く rustc は、最後に OS のライブラリーのフォルダーを探す（clang の既定の SDK の隣と同じ）。
+        let system: &[PathBuf] =
+            if cfg!(target_os = "nocturne") { &[PathBuf::from(r"C:\Nocturne\Libraries")] } else { &[] };
+        let dirs = self.search_dirs.iter().chain(cli.iter()).chain(system.iter());
+        match dirs.map(|dir| dir.join(&file)).find(|path| path.is_file()) {
             Some(path) => {
                 self.link_arg(path);
             }
@@ -2039,7 +2043,7 @@ impl<'a> Linker for NosLinker<'a> {
             (NosSpace::Kernel, true) => "driver",
         };
         self.link_arg(format!("--kind={kind}"));
-        self.link_arg(format!("--name={}", self.crate_name));
+        self.link_arg(format!("--name={}", self.sess.nos_image_name(self.crate_name)));
         // 入口を持たないのは、プロセスのライブラリーだけ（docs/nos.md の 3.1）。
         if kind != "library" {
             let entry = format!("--entry={}", self.sess.target.entry_name);
@@ -2119,7 +2123,27 @@ impl<'a> Linker for NosLinker<'a> {
 
     fn no_default_libraries(&mut self) {}
 
-    fn export_symbols(&mut self, _: &Path, _: CrateType, _: &[SymbolExport]) {}
+    // 定義のエクスポートの印（既定の可視性の定義に付く）だけでは、イメージのエクスポートは決まらない：rlib は、どの
+    // イメージに入るかを知らずに組まれる。イメージの種類ごとの名前の一覧（dylib は届く物の全部、cdylib と
+    // proc-macro は C の水準の物、プログラムは無し）を渡し、nos-link は、印を持つ定義のうち一覧にある名前だけを
+    // エクスポートにする。
+    fn export_symbols(&mut self, tmpdir: &Path, crate_type: CrateType, symbols: &[SymbolExport]) {
+        // プログラムはエクスポートを持たない（docs/nos.md の 3.1）。
+        let symbols = if crate_type == CrateType::Executable { &[] } else { symbols };
+        let path = tmpdir.join("exports");
+        let res = try {
+            let mut f = File::create_buffered(&path)?;
+            for symbol in symbols {
+                writeln!(f, "{}", symbol.link_name.as_ref().unwrap_or(&symbol.name))?;
+            }
+        };
+        if let Err(error) = res {
+            self.sess.dcx().fatal(format!("failed to write '{}': {error}", path.display()));
+        }
+        let mut arg = OsString::from("--exports=");
+        arg.push(path);
+        self.link_arg(arg);
+    }
 
     fn windows_subsystem(&mut self, _subsystem: WindowsSubsystemKind) {}
 

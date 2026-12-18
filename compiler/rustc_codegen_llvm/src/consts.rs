@@ -521,6 +521,10 @@ impl<'ll> CodegenCx<'ll, '_> {
 
             llvm::set_linkage(new_g, linkage);
             llvm::set_visibility(new_g, visibility);
+            // NOS のエクスポートの印（mono_item.rs の set_visibility が付ける）も、作り直した定義へ移す。
+            unsafe {
+                llvm::LLVMSetDLLStorageClass(new_g, llvm::LLVMGetDLLStorageClass(g));
+            }
 
             // The old global has had its name removed but is returned by
             // get_static since it is in the instance cache. Provide an

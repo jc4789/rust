@@ -343,6 +343,7 @@ provide! { tcx, def_id, other, cdata,
     has_alloc_error_handler => { cdata.root.has_alloc_error_handler }
     // FIXME: to be replaced with externally_implementable_items below
     has_panic_handler => { cdata.root.has_panic_handler }
+    nos_image => { cdata.root.nos_image }
 
     externally_implementable_items => {
         cdata.get_externally_implementable_items(tcx)

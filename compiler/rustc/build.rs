@@ -7,9 +7,23 @@ fn main() {
     let target_env = env::var("CARGO_CFG_TARGET_ENV");
     if Ok("windows") == target_os.as_deref() && Ok("msvc") == target_env.as_deref() {
         set_windows_exe_options();
+    } else if Ok("nocturne") == target_os.as_deref() {
+        set_nocturne_declaration();
     } else {
         // Avoid rerunning the build script every time.
         println!("cargo:rerun-if-changed=build.rs");
+    }
+}
+
+// Nocturne のプログラムの宣言（program.toml）を、rustc のイメージの添付のデータ `program` にする（Nocturne の
+// docs/nos.md の 3.9）。宣言は Nocturne の木の ports/rust にあり、組みが NOCTURNE_PROGRAM_DECLARATION で渡す。
+fn set_nocturne_declaration() {
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=NOCTURNE_PROGRAM_DECLARATION");
+    if let Some(declaration) = env::var_os("NOCTURNE_PROGRAM_DECLARATION") {
+        let declaration = path::PathBuf::from(declaration);
+        println!("cargo:rerun-if-changed={}", declaration.display());
+        println!("cargo:rustc-link-arg-bin=rustc-main=--attach=program={}", declaration.display());
     }
 }
 

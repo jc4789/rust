@@ -46,6 +46,9 @@ pub fn exe(name: &str, target: &str) -> String {
     if target.contains("windows") || (cfg!(not(target_os = "cygwin")) && target.contains("cygwin"))
     {
         format!("{name}.exe")
+    } else if target.contains("nocturne") {
+        // Nocturne のプログラム（Nocturne の docs/nos.md の 2 章）。
+        format!("{name}.NOS")
     } else if target.contains("uefi") {
         format!("{name}.efi")
     } else if target.contains("wasm") {

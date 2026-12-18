@@ -103,20 +103,6 @@ LLVMRustNOSFindAttached(const char *Data, size_t Len, const char *Name,
   return LLVMRustNOSLookup::Found;
 }
 
-/// イメージの頭の名前（ほかのイメージが、これをライブラリーの名前としてインポートする）。
-extern "C" bool LLVMRustNOSImageName(const char *Data, size_t Len,
-                                     RustStringRef Name, RustStringRef Error) {
-  std::optional<NOSFile> File;
-  if (!readNOS(Data, Len, Error, File))
-    return false;
-  if (!File->isImage()) {
-    RawRustStringOstream(Error) << "not a NOS image";
-    return false;
-  }
-  RawRustStringOstream(Name) << File->name();
-  return true;
-}
-
 /// 宣言 Value を、ライブラリー Library からのインポートにする。
 extern "C" void LLVMRustNOSSetImport(LLVMValueRef Value, const char *Library,
                                      size_t LibraryLen) {
