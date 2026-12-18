@@ -301,7 +301,6 @@ impl Stream {
                         #[repr(C)]
                         struct CommandText {
                             flags: u64,
-                            text: libc::n_frame_slice,
                         }
                         let head_len = size_of::<libc::n_frame>();
                         let fixed_len = size_of::<CommandText>();
@@ -328,7 +327,6 @@ impl Stream {
                                 raw.add(head_len).cast::<CommandText>(),
                                 CommandText {
                                     flags,
-                                    text: libc::n_frame_slice {
                                         at: (head_len + fixed_len) as u64,
                                         count: piece.len() as u64,
                                     },

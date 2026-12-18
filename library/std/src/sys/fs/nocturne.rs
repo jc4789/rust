@@ -16,7 +16,6 @@ use crate::path::{Path, PathBuf};
 use crate::sync::atomic::{AtomicU64, Ordering};
 pub use crate::sys::fs::common::{Dir, ExtraHomeDirs, ExtraMediaDirs, copy, exists, remove_dir_all};
 use crate::sys::pal::{
-    c_bytes, cvt, error_code, failed_with, frame_slice_bytes, handle_path, io_call, n_text,
     open_store, path_from_bytes, query_frame, resolve_parent, unsupported, with_complete_path,
 };
 use crate::sys::time::SystemTime;
@@ -95,7 +94,6 @@ fn query_info_handle(handle: libc::n_handle) -> io::Result<FileAttr> {
         return Err(error_code(libc::N_ERR_CORRUPT));
     }
     let info = unsafe { &*libc::n_frame_payload(frame).cast::<libc::n_store_info>() };
-    let ty_bytes = frame_slice_bytes(frame, info.type_)?;
     let is_file = ty_bytes.as_slice() == c_bytes(libc::N_TYPE_FILE);
     let node_type = String::from_utf8_lossy(&ty_bytes).into_owned();
     Ok(FileAttr {
@@ -590,8 +588,6 @@ fn list_children(dir: libc::n_handle, volume_id: u64, root: &Path) -> io::Result
             };
             let mut last_name: Option<Vec<u8>> = None;
             for c in children {
-                let name_bytes = frame_slice_bytes(frame, c.name)?;
-                let ty_bytes = frame_slice_bytes(frame, c.type_)?;
                 let is_file = ty_bytes.as_slice() == c_bytes(libc::N_TYPE_FILE);
                 let node_type = String::from_utf8_lossy(&ty_bytes).into_owned();
                 last_name = Some(name_bytes.clone());

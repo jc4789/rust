@@ -251,7 +251,6 @@ mod abi {
     #[derive(Copy, Clone, Default)]
     pub struct NetworkResolve {
         pub tag: u64,
-        pub name: libc::n_frame_slice,
         pub families: u64,
         pub resolver: NetEndpoint,
     }
@@ -265,7 +264,6 @@ mod abi {
         pub family: u64,
         pub ttl_ns: u64,
         pub last: u64,
-        pub addresses: libc::n_frame_slice,
     }
     const _: () = assert!(size_of::<NetworkResolved>() == 56);
 }
@@ -1295,7 +1293,6 @@ pub fn lookup_host(host: &str, port: u16) -> io::Result<LookupHost> {
             raw.add(head_len).cast::<abi::NetworkResolve>(),
             abi::NetworkResolve {
                 tag: 1,
-                name: libc::n_frame_slice {
                     at: if name_bytes.is_empty() { 0 } else { (head_len + fixed_len) as u64 },
                     count: name_bytes.len() as u64,
                 },
