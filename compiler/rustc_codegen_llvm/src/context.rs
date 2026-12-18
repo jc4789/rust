@@ -278,7 +278,7 @@ fn init_module<'ll, 'tcx>(tcx: TyCtxt<'tcx>, llcx: llvm::Context<'ll>, llmod: ll
     }
 
     // NOS のプロセスのコード：コンパイラーが出す libcall は中核のライブラリーから取り込む（Nocturne の
-    // docs/nocturne-clang-cli.md の 2.2）。ドライバーは compiler_builtins（mem の関数を含む）を自分のイメージに持つ。
+    // docs/nocturne-tsuki-cli.md の 2.2）。ドライバーは compiler_builtins（mem の関数を含む）を自分のイメージに持つ。
     if sess.target.binary_format == BinaryFormat::Nos {
         let library = match sess.target.nos_space {
             NosSpace::Process => Some("core"),

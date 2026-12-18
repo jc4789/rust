@@ -124,7 +124,7 @@ extern "C" bool LLVMRustNOSIsTable(const char *Name, size_t NameLen) {
 }
 
 /// コンパイラーが出す libcall と中核のライブラリーの関数を、中核のライブラリーからインポートする（Nocturne の
-/// docs/nocturne-clang-cli.md の 2.2）。
+/// docs/nocturne-tsuki-cli.md の 2.2）。
 extern "C" void LLVMRustNOSSetLibcallImports(LLVMModuleRef M, const char *Library, size_t LibraryLen) {
   Module &Mod = *unwrap(M);
   LLVMContext &Ctx = Mod.getContext();
