@@ -487,35 +487,29 @@ fn parse_startup_info() -> StartupInfo {
                 info.args.push(exe.clone());
             }
             let p = unsafe { &*libc::n_frame_payload(frame).cast::<libc::n_program_open_items>() };
-            let ptr = unsafe {
-                libc::n_frame_array(frame, p.items, size_of::<libc::n_program_item>() as u64)
-            };
-            if !ptr.is_null() && p.items.count > 0 {
-                let items = unsafe {
-                    crate::slice::from_raw_parts(
-                        ptr.cast::<libc::n_program_item>(),
-                        p.items.count as usize,
-                    )
-                };
-                for item in items {
-                    if let Ok(path) = frame_slice_bytes(frame, item.path) {
+            for i in 0..p.items.count {
+                let mut item = libc::n_program_item::default();
+                let bytes = size_of::<libc::n_program_item>() as u64;
+                if !unsafe { libc::n_frame_item(frame, p.items, i, (&raw mut item).cast(), bytes) } {
+                    break;
+                }
+                if let Ok(path) = frame_slice_bytes(frame, item.path) {
+                    if !path.is_empty() {
+                        info.args.push(path);
+                        continue;
+                    }
+                }
+                if let Some(h) = attached_handle(start, item.handle) {
+                    if let Ok(path) = handle_path(h) {
                         if !path.is_empty() {
                             info.args.push(path);
                             continue;
                         }
                     }
-                    if let Some(h) = attached_handle(start, item.handle) {
-                        if let Ok(path) = handle_path(h) {
-                            if !path.is_empty() {
-                                info.args.push(path);
-                                continue;
-                            }
-                        }
-                    }
-                    if let Ok(addr) = frame_slice_bytes(frame, item.address) {
-                        if !addr.is_empty() {
-                            info.args.push(addr);
-                        }
+                }
+                if let Ok(addr) = frame_slice_bytes(frame, item.address) {
+                    if !addr.is_empty() {
+                        info.args.push(addr);
                     }
                 }
             }
