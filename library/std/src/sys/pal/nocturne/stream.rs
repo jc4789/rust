@@ -14,7 +14,8 @@ use crate::ptr;
 use crate::sync::Mutex;
 use crate::sync::atomic::{AtomicU8, Ordering};
 use crate::sys::pal::{
-    align_up_8, c_bytes, cvt, error_code, failed_with, handle_type_name, io_call, n_text,
+    align_up_8, c_bytes, cvt, error_code, failed_with, handle_type_name, n_text, store_append, store_read,
+    store_write,
     startup_info, wait_handle,
 };
 
@@ -194,13 +195,9 @@ impl Stream {
         let mut st = self.lock();
         match self.kind() {
             KIND_FILE => {
-                let (n, _) = io_call(
-                    libc::N_STORE_READ,
-                    self.handle(),
-                    [st.pos, buf.as_mut_ptr().addr() as u64, buf.len() as u64, 0],
-                )?;
-                st.pos += n;
-                Ok(n as usize)
+                let n = store_read(self.handle(), st.pos, buf)?;
+                st.pos += n as u64;
+                Ok(n)
             }
             KIND_MISSING => Ok(0),
             _ => {
@@ -277,21 +274,13 @@ impl Stream {
             KIND_FILE => {
                 let mut st = self.lock();
                 if self.append {
-                    let (written_at, _) = io_call(
-                        libc::N_STORE_APPEND,
-                        self.handle(),
-                        [buf.as_ptr().addr() as u64, buf.len() as u64, 0, 0],
-                    )?;
+                    let written_at = store_append(self.handle(), buf)?;
                     st.pos = written_at + buf.len() as u64;
                     Ok(buf.len())
                 } else {
-                    let (n, _) = io_call(
-                        libc::N_STORE_WRITE,
-                        self.handle(),
-                        [st.pos, buf.as_ptr().addr() as u64, buf.len() as u64, 0],
-                    )?;
-                    st.pos += n;
-                    Ok(n as usize)
+                    let n = store_write(self.handle(), st.pos, buf)?;
+                    st.pos += n as u64;
+                    Ok(n)
                 }
             }
             KIND_MISSING => match self.source {

@@ -116,14 +116,15 @@ impl Mmap {
         let mut pages = MmapMut::map_anon(len)?;
         let mut done = 0usize;
         while done < len {
-            let sqe = libc::n_io_sqe {
-                op: libc::N_STORE_READ,
-                handle: h,
-                key: 0,
-                flags: 0,
-                args: [done as u64, unsafe { pages.0.at.add(done) } as u64, (len - done) as u64, 0],
+            let mut args = libc::n_store_read {
+                offset: done as u64,
+                buffer: unsafe { pages.0.at.add(done) }.cast(),
+                bytes: (len - done) as u64,
             };
-            let got = Pages::check(unsafe { libc::n_io_call(&sqe, ptr::null_mut()) })? as usize;
+            let bytes = size_of_val(&args) as u64;
+            let got = Pages::check(unsafe {
+                libc::n_handle_call_wait(h, libc::N_STORE_READ, (&raw mut args).cast(), bytes, ptr::null_mut())
+            })? as usize;
             if got == 0 {
                 break;
             }

@@ -447,7 +447,7 @@ where
     if nonblocking {
         return Err(io::Error::from(io::ErrorKind::WouldBlock));
     }
-    let cq = create_cq(4)?;
+    let cq = create_cq()?;
     cvt(unsafe { libc::n_handle_watch(handle, events | libc::N_EVENT_CLOSED, cq.as_raw_handle(), 0) })?;
     loop {
         let r = try_op();
@@ -623,7 +623,7 @@ impl TcpStream {
         })? as libc::n_handle;
         let sock = unsafe { OwnedHandle::from_raw_handle(sock_raw) };
 
-        let cq = create_cq(4)?;
+        let cq = create_cq()?;
         cvt(unsafe {
             libc::n_handle_watch(
                 sock.as_raw_handle(),

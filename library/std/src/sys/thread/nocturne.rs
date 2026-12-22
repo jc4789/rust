@@ -71,7 +71,7 @@ impl Thread {
 
     pub fn join(self) {
         let h = self.handle.as_raw_handle();
-        let cq = create_cq(4).expect("completion_queue creation for thread join failed");
+        let cq = create_cq().expect("completion_queue creation for thread join failed");
         cvt(unsafe { libc::n_handle_watch(h, libc::N_THREAD_ENDED, cq.as_raw_handle(), 0) })
             .expect("n_handle_watch failed in thread join");
         loop {

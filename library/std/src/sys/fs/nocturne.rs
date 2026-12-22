@@ -16,7 +16,7 @@ use crate::path::{Path, PathBuf};
 use crate::sync::atomic::{AtomicU64, Ordering};
 pub use crate::sys::fs::common::{Dir, ExtraHomeDirs, ExtraMediaDirs, copy, exists, remove_dir_all};
 use crate::sys::pal::{
-    c_bytes, cvt, error_code, failed_with, frame_slice_bytes, handle_path, io_call, n_text,
+    c_bytes, cvt, error_code, failed_with, frame_slice_bytes, handle_path, call_wait, n_text, store_append, store_read, store_write,
     open_store, path_from_bytes, query_frame, resolve_parent, unsupported, with_complete_path,
 };
 use crate::sys::time::SystemTime;
@@ -303,7 +303,7 @@ impl File {
                 return Err(io::Error::from(io::ErrorKind::IsADirectory));
             }
             if opts.truncate && !opts.create_new {
-                io_call(libc::N_STORE_SET_SIZE, handle.as_raw_handle(), [0, 0, 0, 0])?;
+                cvt(unsafe { libc::n_file_set_size(handle.as_raw_handle(), 0) })?;
             }
             Ok(File {
                 handle,
@@ -341,7 +341,7 @@ impl File {
     }
 
     pub fn fsync(&self) -> io::Result<()> {
-        io_call(libc::N_STORE_COMMIT, self.raw(), [0, 0, 0, 0]).map(|_| ())
+        cvt(unsafe { libc::n_store_commit(self.raw()) }).map(|_| ())
     }
 
     pub fn datasync(&self) -> io::Result<()> {
@@ -350,14 +350,13 @@ impl File {
 
     /// ファイルの全部の錠（`N_STORE_LOCK`）：`shared = 1` は共有、`0` は排他。
     fn lock_op(&self, shared: bool, wait: bool) -> libc::n_result {
-        let sqe = libc::n_io_sqe {
-            op: libc::N_STORE_LOCK,
-            handle: self.raw(),
-            key: 0,
-            flags: 0,
-            args: [0, libc::N_STORE_WHOLE, shared as u64, wait as u64],
+        let args = libc::n_store_lock {
+            offset: 0,
+            length: libc::N_STORE_WHOLE,
+            shared: shared as u64,
+            wait: wait as u64,
         };
-        unsafe { libc::n_io_call(&sqe, crate::ptr::null_mut()) }
+        call_wait(libc::N_STORE_LOCK, self.raw(), args).0
     }
 
     pub fn lock(&self) -> io::Result<()> {
@@ -387,11 +386,12 @@ impl File {
     }
 
     pub fn unlock(&self) -> io::Result<()> {
-        io_call(libc::N_STORE_UNLOCK, self.raw(), [0, libc::N_STORE_WHOLE, 0, 0]).map(|_| ())
+        let args = libc::n_store_unlock { offset: 0, length: libc::N_STORE_WHOLE };
+        cvt(call_wait(libc::N_STORE_UNLOCK, self.raw(), args).0).map(|_| ())
     }
 
     pub fn truncate(&self, size: u64) -> io::Result<()> {
-        io_call(libc::N_STORE_SET_SIZE, self.raw(), [size, 0, 0, 0]).map(|_| ())
+        cvt(unsafe { libc::n_file_set_size(self.raw(), size) }).map(|_| ())
     }
 
     pub fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
@@ -399,13 +399,9 @@ impl File {
             return Ok(0);
         }
         let pos = self.pos.load(Ordering::Relaxed);
-        let (n, _) = io_call(
-            libc::N_STORE_READ,
-            self.raw(),
-            [pos, buf.as_mut_ptr().addr() as u64, buf.len() as u64, 0],
-        )?;
-        self.pos.store(pos + n, Ordering::Relaxed);
-        Ok(n as usize)
+        let n = store_read(self.raw(), pos, buf)?;
+        self.pos.store(pos + n as u64, Ordering::Relaxed);
+        Ok(n)
     }
 
     pub fn read_vectored(&self, bufs: &mut [IoSliceMut<'_>]) -> io::Result<usize> {
@@ -430,19 +426,11 @@ impl File {
         }
         if !self.append {
             let pos = self.pos.load(Ordering::Relaxed);
-            let (n, _) = io_call(
-                libc::N_STORE_WRITE,
-                self.raw(),
-                [pos, buf.as_ptr().addr() as u64, buf.len() as u64, 0],
-            )?;
-            self.pos.store(pos + n, Ordering::Relaxed);
-            return Ok(n as usize);
+            let n = store_write(self.raw(), pos, buf)?;
+            self.pos.store(pos + n as u64, Ordering::Relaxed);
+            return Ok(n);
         }
-        let (written_at, _) = io_call(
-            libc::N_STORE_APPEND,
-            self.raw(),
-            [buf.as_ptr().addr() as u64, buf.len() as u64, 0, 0],
-        )?;
+        let written_at = store_append(self.raw(), buf)?;
         self.pos.store(written_at + buf.len() as u64, Ordering::Relaxed);
         Ok(buf.len())
     }
@@ -552,16 +540,12 @@ fn list_children(dir: libc::n_handle, volume_id: u64, root: &Path) -> io::Result
     loop {
         let mut buf = vec![0u64; words];
         let cap = buf.len() * size_of::<u64>();
-        let after_ptr = if after.is_empty() { 0 } else { after.as_ptr().addr() as u64 };
-        let sqe = libc::n_io_sqe {
-            op: libc::N_STORE_LIST,
-            handle: dir,
-            key: 0,
-            flags: 0,
-            args: [after_ptr, after.len() as u64, buf.as_mut_ptr().addr() as u64, cap as u64],
+        let args = libc::n_store_list {
+            after: n_text(&after),
+            buffer: buf.as_mut_ptr().cast(),
+            bytes: cap as u64,
         };
-        let mut info = 0u64;
-        let r = unsafe { libc::n_io_call(&sqe, &mut info) };
+        let (r, info) = call_wait(libc::N_STORE_LIST, dir, args);
         if failed_with(r, libc::N_ERR_TOO_LARGE) {
             words = words.checked_mul(2).ok_or_else(|| error_code(libc::N_ERR_TOO_LARGE))?;
             continue;
@@ -731,15 +715,12 @@ pub fn rmdir(p: &Path) -> io::Result<()> {
         }
         // `N_STORE_REMOVE` はノードの下を全部消すため、std の `remove_dir` 契約どおり空であることを確かめる。
         let mut buf = [0u64; 128];
-        let sqe = libc::n_io_sqe {
-            op: libc::N_STORE_LIST,
-            handle: dir.as_raw_handle(),
-            key: 0,
-            flags: 0,
-            args: [0, 0, buf.as_mut_ptr().addr() as u64, (buf.len() * size_of::<u64>()) as u64],
+        let args = libc::n_store_list {
+            after: n_text(b""),
+            buffer: buf.as_mut_ptr().cast(),
+            bytes: (buf.len() * size_of::<u64>()) as u64,
         };
-        let mut info = 0u64;
-        let r = unsafe { libc::n_io_call(&sqe, &mut info) };
+        let (r, info) = call_wait(libc::N_STORE_LIST, dir.as_raw_handle(), args);
         if r > 0 || info != 0 || failed_with(r, libc::N_ERR_TOO_LARGE) {
             return Err(error_code(libc::N_ERR_NOT_EMPTY));
         }

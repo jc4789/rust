@@ -1,7 +1,7 @@
 //! Nocturne OS の土台。
 //!
 //! Nocturne は自前のネイティブ ABI を持つ OS で、UNIX でも POSIX でもない。std は中核のライブラリー
-//! `core.NLIB`（型付きノード・ハンドル・`NFrame`・チャンネル・`io_ring`・`completion_queue`・プロセス・スレッド・
+//! `core.NLIB`（型付きノード・ハンドル・`NFrame`・チャンネル・`completion_queue`・プロセス・スレッド・
 //! `n_wait_on_address`・時計・サービス）と ISO C のライブラリー `c.NLIB` を `libc` crate の Nocturne の項から呼ぶ。
 //! ハンドルは 64 bit 整数（0 は「無い」、正が開いたハンドル）で、失敗は負の `n_result`（`-N_ERR_*`）、std の OS の
 //! 誤りは正の `N_ERR_*` の番号。
@@ -178,54 +178,17 @@ pub fn handle_path(handle: libc::n_handle) -> io::Result<Vec<u8>> {
     frame_slice_bytes(frame, ans.path)
 }
 
-/// `completion_queue` を作る（返される添付の section ハンドルは使わないので閉じる）。
-pub fn create_cq(entries: u64) -> io::Result<OwnedHandle> {
-    #[repr(C)]
-    struct CreateFrame {
-        head: libc::n_frame,
-        payload: libc::n_completion_queue_create,
-    }
-    #[repr(C)]
-    struct ReplyFrame {
-        head: libc::n_frame,
-        handles: [libc::n_handle; 2],
-    }
-    let req = CreateFrame {
-        head: unsafe {
-            libc::n_frame_head(
-                libc::N_COMPLETION_QUEUE_CREATE_SCHEMA,
-                size_of::<libc::n_completion_queue_create>() as u64,
-                0,
-            )
-        },
-        payload: libc::n_completion_queue_create { entries, concurrency: 0 },
-    };
-    let mut reply = ReplyFrame { head: libc::n_frame::default(), handles: [0; 2] };
-    let frames = libc::n_frames {
-        params: &raw const req.head,
-        params_bytes: size_of::<CreateFrame>() as u64,
-        answer: &raw mut reply.head,
-        answer_bytes: size_of::<ReplyFrame>() as u64,
-    };
+/// `completion_queue` を作る。
+pub fn create_cq() -> io::Result<OwnedHandle> {
     let mut cq: libc::n_handle = 0;
-    let r = unsafe {
-        libc::n_object_create(
-            n_text(c_bytes(libc::N_TYPE_COMPLETION_QUEUE)),
-            startup().job,
-            &frames,
-            &mut cq,
-        )
-    };
-    // 答えの添付（輪の section）は使わないので閉じる。
-    unsafe { libc::n_frame_close(&reply.head, size_of::<ReplyFrame>() as u64) };
-    cvt(r)?;
-    // SAFETY: n_object_create が開いたハンドル。
+    cvt(unsafe { libc::n_cq_create(startup().job, 0, &mut cq) })?;
+    // SAFETY: n_cq_create が開いたハンドル。
     Ok(unsafe { OwnedHandle::from_raw_handle(cq) })
 }
 
 /// `handle` に `events` のどれかが起きるか `until` まで待つ。
 pub fn wait_handle(handle: libc::n_handle, events: u64, until: u64) -> io::Result<libc::n_completion> {
-    let cq = create_cq(4)?;
+    let cq = create_cq()?;
     cvt(unsafe { libc::n_handle_watch(handle, events, cq.as_raw_handle(), 0) })?;
     let mut comp = libc::n_completion::default();
     let got = cvt(unsafe { libc::n_cq_wait(cq.as_raw_handle(), &mut comp, 1, 1, until) })?;
@@ -235,12 +198,29 @@ pub fn wait_handle(handle: libc::n_handle, events: u64, until: u64) -> io::Resul
     Ok(comp)
 }
 
-/// 同期的に `n_io_call` を実行し、完了の `(result as u64, info)` を返す。
-pub fn io_call(op: u64, handle: libc::n_handle, args: [u64; 4]) -> io::Result<(u64, u64)> {
-    let sqe = libc::n_io_sqe { op, handle, key: 0, flags: 0, args };
+/// 型の操作 `op` を引数の構造体 `args` で行い、終わるまで待つ。`(操作の答え, info)` を返す。
+pub fn call_wait<T>(op: u64, handle: libc::n_handle, mut args: T) -> (libc::n_result, u64) {
     let mut info = 0u64;
-    let res = cvt(unsafe { libc::n_io_call(&sqe, &mut info) })?;
-    Ok((res, info))
+    let bytes = size_of::<T>() as u64;
+    let r = unsafe { libc::n_handle_call_wait(handle, op, (&raw mut args).cast(), bytes, &mut info) };
+    (r, info)
+}
+
+/// ファイルの `offset` から `buf` へ読み、読んだ数を返す（終わりでは 0）。
+pub fn store_read(handle: libc::n_handle, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+    let args = libc::n_store_read { offset, buffer: buf.as_mut_ptr().cast(), bytes: buf.len() as u64 };
+    Ok(cvt(call_wait(libc::N_STORE_READ, handle, args).0)? as usize)
+}
+
+/// ファイルの `offset` へ `buf` を書き、書いた数を返す。
+pub fn store_write(handle: libc::n_handle, offset: u64, buf: &[u8]) -> io::Result<usize> {
+    let args = libc::n_store_write { offset, data: buf.as_ptr().cast(), bytes: buf.len() as u64 };
+    Ok(cvt(call_wait(libc::N_STORE_WRITE, handle, args).0)? as usize)
+}
+
+/// ファイルの終わりへ `buf` の全部を足し、足した位置を返す。
+pub fn store_append(handle: libc::n_handle, buf: &[u8]) -> io::Result<u64> {
+    cvt(unsafe { libc::n_file_append(handle, buf.as_ptr().cast(), buf.len() as u64) })
 }
 
 /// バイトのパス。

@@ -595,7 +595,7 @@ impl Process {
         if let Some(status) = self.status {
             return Ok(status);
         }
-        let cq = create_cq(4)?;
+        let cq = create_cq()?;
         cvt(unsafe {
             libc::n_handle_watch(
                 self.handle.as_raw_handle(),
@@ -650,7 +650,7 @@ pub fn read_output(
     err: ChildPipe,
     stderr: &mut Vec<u8>,
 ) -> io::Result<()> {
-    let cq = create_cq(8)?;
+    let cq = create_cq()?;
     let interest = libc::N_CHANNEL_RECEIVABLE | libc::N_EVENT_CLOSED;
     cvt(unsafe {
         libc::n_handle_watch(out.as_handle().as_raw_handle(), interest, cq.as_raw_handle(), 0)
