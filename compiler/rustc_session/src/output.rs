@@ -4,6 +4,7 @@ use std::path::Path;
 
 use rustc_span::{Span, Symbol};
 use rustc_structures::CrateType;
+use rustc_target::spec::Os;
 
 use crate::Session;
 use crate::config::{OutFileName, OutputFilenames, OutputType};
@@ -147,6 +148,8 @@ pub fn invalid_output_for_target(sess: &Session, crate_type: CrateType) -> bool 
     }
     if let CrateType::ProcMacro | CrateType::Dylib = crate_type
         && sess.target.only_cdylib
+        // Nocturne の rustc は、proc-macro を .NLIB として自分のプロセスに読み込む。
+        && !(crate_type == CrateType::ProcMacro && sess.target.os == Os::Nocturne)
     {
         return true;
     }

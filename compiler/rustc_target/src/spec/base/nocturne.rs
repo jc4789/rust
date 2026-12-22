@@ -1,9 +1,9 @@
 //! Nocturne：自前のネイティブ ABI（Nocturne の docs/nocturne-native-abi.md）を持つ OS。`families` は空。
 //!
 //! オブジェクトと実行ファイルとライブラリーは NOS の形式（Nocturne の docs/nos.md）。rustc は nos-link を直に起こす。rlib は crate の全部の
-//! オブジェクトを部分リンクした一つの .NOBJ で、メタデータは添付の塊 `rustc` に入れる（5.5）。プロセスのイメージは中核の
-//! ライブラリー `core.NLIB` をインポートし、Rust の `std` と panic のランタイムは一つの `rust.NLIB`（std の dylib）に
-//! まとめる（3.8：`LANGUAGES` の印 "Rust" を持つイメージは、一つの番地の空間に一つ）。
+//! オブジェクトを部分リンクした一つの .NOBJ で、メタデータは添付の塊 `rustc` に入れる（5.5）。Rust の `std` と panic の
+//! ランタイムは、ほかの crate と同じに、組むイメージの中に入る。イメージが OS から取り込むのは、C の水準の
+//! ライブラリー（中核の `core.NLIB` など）だけである。
 
 use crate::spec::{
     BinaryFormat, LinkerFlavor, Os, PanicStrategy, RelocModel, TargetOptions, TlsModel,
@@ -17,6 +17,9 @@ pub(crate) fn opts() -> TargetOptions {
         linker_flavor: LinkerFlavor::Nos,
         executables: true,
         dynamic_linking: true,
+        // ライブラリーは C の水準の名前をエクスポートする cdylib だけ。Rust の水準の名前と型の配置はコンパイラーごとに
+        // 変わるので、それをエクスポートするライブラリー（dylib）は作らない。proc-macro は rustc が読み込むので作る。
+        only_cdylib: true,
         // 拡張子は種類ごと（docs/nos.md の 2 章）：プログラムは .NOS、ライブラリーは .NLIB、オブジェクトを束ねた物は
         // 一つの .NOBJ（アーカイブの形式は無い：5.5）。
         exe_suffix: ".NOS".into(),
@@ -38,8 +41,6 @@ pub(crate) fn opts() -> TargetOptions {
         main_needs_argc_argv: false,
         // 全部の間接の呼び出しを、関数の型の識別子で照らす（§0「前向きの CFI」）。
         forward_cfi: true,
-        // 静的に結ぶライブラリーは無い：dylib を持つ crate（`std` を含む `rust.NLIB`）は、いつも動的に結ぶ。
-        prefer_dynamic: true,
         has_thread_local: true,
         // スレッドごとのデータはエクスポートにならない（docs/nos.md の 3.6）。
         dll_tls_export: false,

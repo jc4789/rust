@@ -130,11 +130,8 @@ fn create_wrapper_function<'ll>(
     llfn_attrs_from_instance(cx, tcx, llfn, attrs, None, None);
     let nos = tcx.sess.target.binary_format == BinaryFormat::Nos;
     if nos {
-        // Rust の呼び方の関数（形の無い印）。エクスポートの印は、ほかの Rust の関数と同じに見える物に付ける。
+        // Rust の呼び方の関数（形の無い印）。
         crate::nos::set_no_shape(llfn);
-        if llvm::get_visibility(llfn) == llvm::Visibility::Default {
-            llvm::set_dllexport_storage_class(llfn);
-        }
     }
 
     let no_return = if no_return {

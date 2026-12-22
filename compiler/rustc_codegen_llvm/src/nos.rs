@@ -2,8 +2,8 @@
 //! （3.5）、前向きの CFI の識別子（docs/nocturne-native-abi.md の §0）。
 
 use rustc_abi::CanonAbi;
-use rustc_crate_store::LinkagePreference;
-use rustc_hir::def_id::{CrateNum, DefId, LOCAL_CRATE};
+use rustc_codegen_ssa::back::symbol_export::exported_from_nos_image;
+use rustc_hir::def_id::DefId;
 use rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrs;
 use rustc_middle::ty::{Instance, Ty};
 use rustc_sanitizers::kcfi::typeid::nocturne as forward_cfi;
@@ -108,47 +108,22 @@ fn shape_value(value: ShapeValue) -> NOSShapeValue {
     }
 }
 
-/// 名前 `def_id` の宣言を取り込むライブラリーのイメージの名前。この crate の中で定義する物と、この crate と同じ
-/// イメージに入る物は `None`。
-///
-/// - `#[link]` の共有のライブラリー（`kind = "dylib"`）の外の項目：そのライブラリー。
-/// - ほかの crate が持つ項目（`upstream` はコードを持つ crate：汎用の関数は実体を作った crate、外の項目は宣言した
-///   crate）：その crate が入るイメージ（`provider`）。この crate が入るイメージと同じなら、インポートにしない。
-pub(crate) fn import_library(
-    cx: &CodegenCx<'_, '_>,
-    def_id: DefId,
-    upstream: Option<CrateNum>,
-) -> Option<String> {
-    if let Some(library) = cx.tcx.native_library(def_id) {
-        return library.kind.is_dllimport().then(|| library.name.to_string());
+/// 宣言 `def_id` を取り込むライブラリーの名前：`#[link]` の共有のライブラリー（`kind = "dylib"`）の外の項目なら、その
+/// ライブラリー。ほかの物は、このイメージの中にある。
+pub(crate) fn import_library(cx: &CodegenCx<'_, '_>, def_id: DefId) -> Option<String> {
+    let library = cx.tcx.native_library(def_id)?;
+    library.kind.is_dllimport().then(|| library.name.to_string())
+}
+
+/// この crate の定義 `value` がイメージの外へ見せる物なら、エクスポートの印を付ける（docs/nos.md の 5.3）。スレッド
+/// ごとのデータはエクスポートにならない（3.6）。
+pub(crate) fn set_export(cx: &CodegenCx<'_, '_>, value: &Value, def_id: DefId) {
+    if is_nos(cx)
+        && !cx.tcx.is_thread_local_static(def_id)
+        && exported_from_nos_image(cx.tcx, def_id)
+    {
+        llvm::set_dllexport_storage_class(value);
     }
-    let krate = upstream?;
-    let mut libraries = cx.nos_libraries.borrow_mut();
-    libraries.entry(krate).or_insert_with(|| provider(cx, krate)).clone()
-}
-
-/// crate `krate` が入る、この crate のイメージの外のイメージの名前：その crate のイメージ（`nos_image`）か、その crate
-/// を静的に含む dylib のイメージ。crate のメタデータで決める。組みの道具が rustc に渡すファイル（メタデータだけか、
-/// dylib もか）にも、この crate が std を使うかにも依らない。
-fn provider(cx: &CodegenCx<'_, '_>, krate: CrateNum) -> Option<String> {
-    let tcx = cx.tcx;
-    let image = tcx.nos_image(krate).or_else(|| {
-        tcx.crates(()).iter().find_map(|&container| {
-            let image = tcx.nos_image(container)?;
-            tcx.dylib_dependency_formats(container)
-                .iter()
-                .any(|&(dep, linkage)| dep == krate && linkage == LinkagePreference::RequireStatic)
-                .then_some(image)
-        })
-    })?;
-    (tcx.nos_image(LOCAL_CRATE) != Some(image)).then(|| image.to_string())
-}
-
-/// 言語のランタイムの項（lang item `eh_language` の static）を、イメージの表 LANGUAGES の項にする（docs/nos.md の
-/// 3.8）。どこからも指されないので、消えないように印を付ける。
-pub(crate) fn set_language<'ll>(cx: &CodegenCx<'ll, '_>, global: &'ll Value) {
-    set_table(global, "languages");
-    cx.add_compiler_used_global(global);
 }
 
 /// 宣言 `value` を、ライブラリー `library` からのインポートにする。

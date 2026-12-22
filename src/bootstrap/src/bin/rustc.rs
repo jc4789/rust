@@ -123,18 +123,6 @@ fn main() {
         cmd.arg("-Ztime-passes");
     }
 
-    // Nocturne：std の dylib は、std と panic のランタイムを持つ Rust のランタイムのイメージ rust（rust.NLIB。一つの
-    // 番地の空間に一つ：Nocturne の docs/nos.md の 3.8）。そのイメージに入る crate（std と、std が依存する crate。
-    // 一覧は std の組みが依存のグラフから求める：build_steps/compile.rs の `nos_runtime_crates`）は、イメージの名前を
-    // メタデータに持ち、ほかの crate はその crate の項目を rust からインポートする。
-    if let Some(crate_name) = crate_name
-        && let Ok(crates) = env::var("RUSTC_NOS_RUNTIME_CRATES")
-        && crates.split(',').any(|c| c == crate_name)
-        && parse_value_from_args(&orig_args, "--target").is_some_and(|t| t.ends_with("-nocturne"))
-    {
-        cmd.arg("-Znos-image-name=rust");
-    }
-
     // Print backtrace in case of ICE
     if env::var("RUSTC_BACKTRACE_ON_ICE").is_ok() && env::var("RUST_BACKTRACE").is_err() {
         cmd.env("RUST_BACKTRACE", "1");

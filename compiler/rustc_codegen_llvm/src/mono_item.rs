@@ -6,10 +6,10 @@ use rustc_attr_ir::Linkage;
 use rustc_codegen_ssa::traits::*;
 use rustc_hir::def::DefKind;
 use rustc_hir::def_id::{DefId, LOCAL_CRATE};
-use rustc_middle::middle::codegen_fn_attrs::{CodegenFnAttrFlags, CodegenFnAttrs};
+use rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrs;
 use rustc_middle::mono::Visibility;
 use rustc_middle::ty::layout::{FnAbiOf, HasTypingEnv, LayoutOf};
-use rustc_middle::ty::{self, Instance, Ty, TypeVisitableExt};
+use rustc_middle::ty::{self, Instance, InstanceKind, Ty, TypeVisitableExt};
 use rustc_span::bug;
 use rustc_structures::CrateType;
 use rustc_target::callconv::{FnAbi, PassMode};
@@ -45,16 +45,12 @@ impl<'tcx> PreDefineCodegenMethods<'tcx> for CodegenCx<'_, 'tcx> {
         });
 
         llvm::set_linkage(g, base::linkage_to_llvm(linkage));
-        let attrs = self.tcx.codegen_instance_attrs(instance.def);
-        // スレッドごとのデータはエクスポートにならない（docs/nos.md の 3.6）：ほかのイメージは TLS の shim で読む。
-        let exportable = !attrs.flags.contains(CodegenFnAttrFlags::THREAD_LOCAL);
-        self.set_visibility(g, linkage, visibility, exportable);
-        if crate::nos::is_nos(self) && self.tcx.lang_items().eh_language() == Some(def_id) {
-            crate::nos::set_language(self, g);
-        }
+        self.set_visibility(g, linkage, visibility);
+        crate::nos::set_export(self, g, def_id);
 
         self.assume_dso_local(g, false);
 
+        let attrs = self.tcx.codegen_instance_attrs(instance.def);
         self.add_static_aliases(g, &attrs.foreign_item_symbol_aliases);
 
         self.instances.borrow_mut().insert(instance, g);
@@ -97,7 +93,10 @@ impl<'ll, 'tcx> CodegenCx<'ll, 'tcx> {
         {
             llvm::SetUniqueComdat(self.llmod, lldecl);
         }
-        self.set_visibility(lldecl, linkage, visibility, true);
+        self.set_visibility(lldecl, linkage, visibility);
+        if let InstanceKind::Item(def_id) = instance.def {
+            crate::nos::set_export(self, lldecl, def_id);
+        }
 
         debug!("predefine_fn: instance = {:?}", instance);
 
@@ -246,13 +245,7 @@ impl<'ll, 'tcx> CodegenCx<'ll, 'tcx> {
         assume
     }
 
-    fn set_visibility(
-        &self,
-        lldecl: &llvm::Value,
-        linkage: Linkage,
-        visibility: Visibility,
-        exportable: bool,
-    ) {
+    fn set_visibility(&self, lldecl: &llvm::Value, linkage: Linkage, visibility: Visibility) {
         // If we're compiling the compiler-builtins crate, i.e., the equivalent of
         // compiler-rt, then we want to implicitly compile everything with hidden
         // visibility as we're going to link this object all over the place but
@@ -261,14 +254,6 @@ impl<'ll, 'tcx> CodegenCx<'ll, 'tcx> {
             llvm::set_visibility(lldecl, llvm::Visibility::Hidden);
         } else {
             llvm::set_visibility(lldecl, base::visibility_to_llvm(visibility));
-        }
-        // イメージがほかのイメージに見せる名前は、エクスポートの印を持つ定義だけ（docs/nos.md の 5.3）。
-        if exportable
-            && crate::nos::is_nos(self)
-            && linkage != Linkage::Internal
-            && llvm::get_visibility(lldecl) == llvm::Visibility::Default
-        {
-            llvm::set_dllexport_storage_class(lldecl);
         }
     }
 

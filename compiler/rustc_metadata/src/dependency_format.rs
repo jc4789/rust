@@ -76,36 +76,9 @@ pub(crate) fn calculate(tcx: TyCtxt<'_>) -> Dependencies {
         .map(|&ty| {
             let linkage = calculate_type(tcx, ty);
             verify_ok(tcx, &linkage);
-            verify_nos_images(tcx, ty, &linkage);
             (ty, linkage)
         })
         .collect()
-}
-
-/// NOS：ほかのイメージに入ると決まっている crate（`nos_image`。Rust のランタイムのイメージ rust の core など）を、
-/// このイメージに静的に結ぶことはできない。その crate を使う側のコードは、そのイメージからのインポートに組まれている。
-fn verify_nos_images(tcx: TyCtxt<'_>, ty: CrateType, list: &DependencyList) {
-    if !matches!(
-        ty,
-        CrateType::Executable | CrateType::Dylib | CrateType::Cdylib | CrateType::ProcMacro
-    ) {
-        return;
-    }
-    let own = tcx.nos_image(LOCAL_CRATE);
-    for (cnum, linkage) in list.iter_enumerated() {
-        if *linkage == Linkage::Static
-            && cnum != LOCAL_CRATE
-            && let Some(image) = tcx.nos_image(cnum)
-            && own != Some(image)
-        {
-            tcx.dcx().fatal(format!(
-                "crate `{}` is part of the image `{image}` and cannot be linked statically into \
-                 another image; the image has to be linked instead (on this target every image \
-                 uses the Rust runtime image, so `#![no_std]` programs cannot carry their own `core`)",
-                tcx.crate_name(cnum)
-            ));
-        }
-    }
 }
 
 fn calculate_type(tcx: TyCtxt<'_>, ty: CrateType) -> DependencyList {
@@ -127,7 +100,7 @@ fn calculate_type(tcx: TyCtxt<'_>, ty: CrateType) -> DependencyList {
             // `-Z staticlib-prefer-dynamic` for now. This may be merged into
             // `-C prefer-dynamic` in the future.
             CrateType::Dylib | CrateType::Cdylib | CrateType::Sdylib => {
-                if sess.prefer_dynamic() { Linkage::Dynamic } else { Linkage::Static }
+                if sess.opts.cg.prefer_dynamic { Linkage::Dynamic } else { Linkage::Static }
             }
             CrateType::StaticLib => {
                 if sess.opts.unstable_opts.staticlib_prefer_dynamic {
@@ -139,15 +112,12 @@ fn calculate_type(tcx: TyCtxt<'_>, ty: CrateType) -> DependencyList {
 
             // If the global prefer_dynamic switch is turned off, or the final
             // executable will be statically linked, prefer static crate linkage.
-            CrateType::Executable if !sess.prefer_dynamic() || sess.crt_static(Some(ty)) => {
+            CrateType::Executable if !sess.opts.cg.prefer_dynamic || sess.crt_static(Some(ty)) => {
                 Linkage::Static
             }
             CrateType::Executable => Linkage::Dynamic,
 
             // proc-macro crates are mostly cdylibs, but we also need metadata.
-            // 動的に結ぶのが対象の決まりなら（Nocturne：std は番地の空間に一つの rust.NLIB で、proc-macro は
-            // rustc のプロセスに読み込まれる）、実行ファイルと同じに dylib を持つ crate を動的に結ぶ。
-            CrateType::ProcMacro if sess.target.prefer_dynamic => Linkage::Dynamic,
             CrateType::ProcMacro => Linkage::Static,
 
             // No linkage happens with rlibs, we just needed the metadata (which we

@@ -2454,9 +2454,6 @@ pub struct TargetOptions {
     /// Whether the runtime startup code requires the `main` function be passed
     /// `argc` and `argv` values.
     pub main_needs_argc_argv: bool,
-    /// dylib を持つ Rust の crate を、`-C prefer-dynamic` と同じに、いつも動的に結ぶか。言語のランタイムが一つの共有
-    /// ライブラリーである target が使う。
-    pub prefer_dynamic: bool,
 
     /// Flag indicating whether #[thread_local] is available for this target.
     pub has_thread_local: bool,
@@ -2849,7 +2846,6 @@ impl Default for TargetOptions {
             link_env_remove: cvs![],
             archive_format: "gnu".into(),
             main_needs_argc_argv: true,
-            prefer_dynamic: false,
             allow_asm: true,
             static_initializer_must_be_acyclic: false,
             has_thread_local: false,

@@ -659,6 +659,17 @@ fn symbol_export_level(tcx: TyCtxt<'_>, sym_def_id: DefId) -> SymbolExportLevel 
     }
 }
 
+/// NOS：この crate の定義 `def_id` を、イメージがほかのイメージに見せるか。見せるのは C の水準の名前（`#[no_mangle]`、
+/// `#[export_name]`、rustc が読み込む proc-macro の宣言の並び）だけである。Rust の水準の名前と型の配置はコンパイラーごとに
+/// 変わる。
+pub fn exported_from_nos_image(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+    def_id.is_local()
+        && tcx
+            .reachable_non_generics(LOCAL_CRATE)
+            .get(&def_id)
+            .is_some_and(|info| info.level == SymbolExportLevel::C)
+}
+
 /// This is the symbol name of the given instance instantiated in a specific crate.
 pub(crate) fn symbol_name_for_instance_in_crate<'tcx>(
     tcx: TyCtxt<'tcx>,

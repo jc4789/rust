@@ -11,6 +11,7 @@ use rustc_span::{bug, span_bug, sym};
 use rustc_target::callconv::{ArgAbi, FnAbi, PassMode};
 use rustc_target::spec::{Arch, BinaryFormat, Env, Os};
 
+use crate::back::symbol_export::exported_from_nos_image;
 use crate::common;
 use crate::mir::AsmCodegenMethods;
 use crate::traits::GlobalAsmOperandRef;
@@ -245,17 +246,15 @@ fn prefix_and_suffix<'tcx>(
     let mut end = String::new();
     match asm_binary_format {
         BinaryFormat::Nos => {
-            // NOS の塊（docs/nos.md の 5.1）：名前は塊を分けるだけで、中身は種類 code が決める。エクスポートは
-            // 既定の可視性の定義の印（rustc_codegen_llvm の `set_visibility` と同じ決まり）。
+            // NOS の塊（docs/nos.md の 5.1）：名前は塊を分けるだけで、中身は種類 code が決める。
             let chunk = link_section.clone().unwrap_or_else(|| format!(".text.{asm_name}"));
             writeln!(begin, ".nos_chunk \"{chunk}\", code").unwrap();
             writeln!(begin, ".balign {align_bytes}").unwrap();
             write_linkage(&mut begin).unwrap();
-            match visibility {
-                Visibility::Default | Visibility::Protected => {
-                    writeln!(begin, ".nos_export {asm_name}").unwrap()
-                }
-                Visibility::Hidden => writeln!(begin, ".hidden {asm_name}").unwrap(),
+            if visibility == Visibility::Hidden {
+                writeln!(begin, ".hidden {asm_name}").unwrap();
+            } else if exported_from_nos_image(tcx, instance.def_id()) {
+                writeln!(begin, ".nos_export {asm_name}").unwrap();
             }
             writeln!(begin, "{asm_name}:").unwrap();
         }

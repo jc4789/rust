@@ -165,7 +165,6 @@ impl Target {
         forward!(allow_asm);
         forward!(static_initializer_must_be_acyclic);
         forward!(main_needs_argc_argv);
-        forward!(prefer_dynamic);
         forward!(has_thread_local);
         forward!(obj_is_bitcode);
         forward_opt!(max_atomic_width);
@@ -370,7 +369,6 @@ impl ToJson for Target {
         target_option_val!(allow_asm);
         target_option_val!(static_initializer_must_be_acyclic);
         target_option_val!(main_needs_argc_argv);
-        target_option_val!(prefer_dynamic);
         target_option_val!(has_thread_local);
         target_option_val!(obj_is_bitcode);
         target_option_val!(min_atomic_width);
@@ -597,7 +595,6 @@ struct TargetSpecJson {
     allow_asm: Option<bool>,
     static_initializer_must_be_acyclic: Option<bool>,
     main_needs_argc_argv: Option<bool>,
-    prefer_dynamic: Option<bool>,
     has_thread_local: Option<bool>,
     obj_is_bitcode: Option<bool>,
     max_atomic_width: Option<u64>,

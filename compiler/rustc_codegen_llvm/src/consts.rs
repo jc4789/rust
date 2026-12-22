@@ -467,12 +467,10 @@ impl<'ll> CodegenCx<'ll, '_> {
             llvm::set_dllimport_storage_class(g);
         }
 
-        if crate::nos::is_nos(self) {
-            let upstream = (!def_id.is_local() && !self.tcx.is_codegened_item(def_id))
-                .then_some(def_id.krate);
-            if let Some(library) = crate::nos::import_library(self, def_id, upstream) {
-                crate::nos::set_import(g, &library);
-            }
+        if crate::nos::is_nos(self)
+            && let Some(library) = crate::nos::import_library(self, def_id)
+        {
+            crate::nos::set_import(g, &library);
         }
 
         self.instances.borrow_mut().insert(instance, g);
@@ -521,7 +519,7 @@ impl<'ll> CodegenCx<'ll, '_> {
 
             llvm::set_linkage(new_g, linkage);
             llvm::set_visibility(new_g, visibility);
-            // NOS のエクスポートの印（mono_item.rs の set_visibility が付ける）も、作り直した定義へ移す。
+            // NOS のエクスポートの印（nos::set_export が付ける）も、作り直した定義へ移す。
             unsafe {
                 llvm::LLVMSetDLLStorageClass(new_g, llvm::LLVMGetDLLStorageClass(g));
             }

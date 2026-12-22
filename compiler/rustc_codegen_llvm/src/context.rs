@@ -12,7 +12,7 @@ use rustc_codegen_ssa::traits::*;
 use rustc_data_structures::base_n::{ALPHANUMERIC_ONLY, ToBaseN};
 use rustc_data_structures::fx::FxHashMap;
 use rustc_data_structures::small_c_str::SmallCStr;
-use rustc_hir::def_id::{CrateNum, DefId};
+use rustc_hir::def_id::DefId;
 use rustc_middle::mono::CodegenUnit;
 use rustc_middle::ty::layout::{
     FnAbiError, FnAbiOfHelpers, FnAbiRequest, HasTypingEnv, LayoutError, LayoutOfHelpers,
@@ -97,8 +97,6 @@ pub(crate) struct FullCx<'ll, 'tcx> {
     pub scx: SimpleCx<'ll>,
     pub use_dll_storage_attrs: bool,
     pub tls_model: llvm::ThreadLocalMode,
-    /// NOS：crate ごとの、その crate を持つ dylib のイメージの名前（`nos::import_library`）。
-    pub nos_libraries: RefCell<FxHashMap<CrateNum, Option<String>>>,
 
     pub codegen_unit: &'tcx CodegenUnit<'tcx>,
 
@@ -733,7 +731,6 @@ impl<'ll, 'tcx> CodegenCx<'ll, 'tcx> {
                 scx: SimpleCx::new(llmod, llcx, tcx.data_layout.pointer_size()),
                 use_dll_storage_attrs,
                 tls_model,
-                nos_libraries: Default::default(),
                 codegen_unit,
                 instances: Default::default(),
                 intrinsic_instances: Default::default(),

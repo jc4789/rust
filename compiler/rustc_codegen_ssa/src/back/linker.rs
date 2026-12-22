@@ -1978,7 +1978,7 @@ impl<'a> Linker for BpfLinker<'a> {
 struct NosLinker<'a> {
     cmd: Command,
     sess: &'a Session,
-    /// イメージの名前（`Session::nos_image_name`）の元。
+    /// イメージの名前。
     crate_name: Symbol,
     /// 名前で引くライブラリーを探すフォルダー（`-L`）。nos-link はフォルダーを探さないので、rustc が完全なパスにする。
     search_dirs: Vec<PathBuf>,
@@ -2043,7 +2043,7 @@ impl<'a> Linker for NosLinker<'a> {
             (NosSpace::Kernel, true) => "driver",
         };
         self.link_arg(format!("--kind={kind}"));
-        self.link_arg(format!("--name={}", self.sess.nos_image_name(self.crate_name)));
+        self.link_arg(format!("--name={}", self.crate_name));
         // 入口を持たないのは、プロセスのライブラリーだけ（docs/nos.md の 3.1）。
         if kind != "library" {
             let entry = format!("--entry={}", self.sess.target.entry_name);
