@@ -308,7 +308,12 @@ fn net_class_handle() -> io::Result<libc::n_handle> {
 
     let mut req = OpenReq {
         head: unsafe {
-            libc::n_frame_head(abi::NETWORK_OPEN_SCHEMA, size_of::<abi::NetworkOpen>() as u64, 0)
+            libc::n_frame_head(
+                abi::NETWORK_OPEN_SCHEMA,
+                size_of::<abi::NetworkOpen>() as u64,
+                size_of::<abi::NetworkOpen>() as u64,
+                0,
+            )
         },
         payload: abi::NetworkOpen { tag: 0 },
     };
@@ -1289,7 +1294,7 @@ pub fn lookup_host(host: &str, port: u16) -> io::Result<LookupHost> {
     unsafe {
         ptr::write(
             raw.cast::<libc::n_frame>(),
-            libc::n_frame_head(abi::NETWORK_RESOLVE_SCHEMA, payload_len as u64, 0),
+            libc::n_frame_head(abi::NETWORK_RESOLVE_SCHEMA, fixed_len as u64, payload_len as u64, 0),
         );
         ptr::write(
             raw.add(head_len).cast::<abi::NetworkResolve>(),

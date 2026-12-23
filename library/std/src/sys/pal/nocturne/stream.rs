@@ -309,6 +309,7 @@ impl Stream {
                                 raw.cast::<libc::n_frame>(),
                                 libc::n_frame_head(
                                     crate::sys::pal::N_COMMAND_TEXT_SCHEMA,
+                                    fixed_len as u64,
                                     payload_len as u64,
                                     0,
                                 ),
@@ -362,7 +363,7 @@ impl Stream {
                 unsafe {
                     ptr::write(
                         raw.cast::<libc::n_frame>(),
-                        libc::n_frame_head(STD_STREAM_BYTES_SCHEMA, payload_len as u64, 0),
+                        libc::n_frame_head(STD_STREAM_BYTES_SCHEMA, hdr_len as u64, payload_len as u64, 0),
                     );
                     ptr::write(
                         raw.add(head_len).cast::<StreamBytesHeader>(),

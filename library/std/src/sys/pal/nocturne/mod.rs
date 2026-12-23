@@ -316,7 +316,14 @@ pub fn send_command_done(code: i64) {
         body: CommandDone,
     }
     let frame = DoneFrame {
-        head: unsafe { libc::n_frame_head(N_COMMAND_DONE_SCHEMA, size_of::<CommandDone>() as u64, 0) },
+        head: unsafe {
+            libc::n_frame_head(
+                N_COMMAND_DONE_SCHEMA,
+                size_of::<CommandDone>() as u64,
+                size_of::<CommandDone>() as u64,
+                0,
+            )
+        },
         body: CommandDone { status: code },
     };
     let _ = unsafe { libc::n_channel_send(ch, &raw const frame.head, size_of::<DoneFrame>() as u64) };
@@ -782,7 +789,7 @@ pub fn open_store_at(
     unsafe {
         ptr::write(
             raw.cast::<libc::n_frame>(),
-            libc::n_frame_head(libc::N_STORE_OPEN_SCHEMA, payload_len as u64, 0),
+            libc::n_frame_head(libc::N_STORE_OPEN_SCHEMA, fixed_len as u64, payload_len as u64, 0),
         );
         ptr::write(
             raw.add(head_len).cast::<libc::n_store_open>(),
