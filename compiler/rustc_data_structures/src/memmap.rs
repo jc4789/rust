@@ -77,6 +77,7 @@ impl Mmap {
                 libc::n_frame_head(
                     libc::N_SECTION_CREATE_SCHEMA,
                     size_of::<libc::n_section_create>() as u64,
+                    size_of::<libc::n_section_create>() as u64,
                     1,
                 )
             },
