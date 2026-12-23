@@ -5,11 +5,10 @@
 
 use crate::ffi::{CStr, c_void};
 use crate::io;
-use crate::mem::size_of;
 use crate::num::NonZero;
 use crate::os::nocturne::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use crate::ptr;
-use crate::sys::pal::{c_bytes, create_cq, cvt, query_frame, startup};
+use crate::sys::pal::{c_bytes, create_cq, cvt, query_record, startup};
 use crate::thread::ThreadInit;
 use crate::time::{Duration, Instant};
 
@@ -24,12 +23,7 @@ unsafe impl Send for Thread {}
 unsafe impl Sync for Thread {}
 
 fn thread_info(handle: libc::n_handle) -> io::Result<libc::n_thread_info> {
-    let (buf, _got) = query_frame(handle, c_bytes(libc::N_THREAD_QUERY_INFO), libc::N_THREAD_INFO_SCHEMA)?;
-    let frame = buf.as_ptr().cast::<libc::n_frame>();
-    if unsafe { (*frame).payload_bytes } < size_of::<libc::n_thread_info>() as u64 {
-        return Err(crate::sys::pal::error_code(libc::N_ERR_CORRUPT));
-    }
-    Ok(unsafe { *libc::n_frame_payload(frame).cast::<libc::n_thread_info>() })
+    query_record(handle, c_bytes(libc::N_THREAD_QUERY_INFO), libc::N_THREAD_INFO_SCHEMA)
 }
 
 impl Thread {
@@ -88,16 +82,11 @@ impl Thread {
 }
 
 pub fn available_parallelism() -> io::Result<NonZero<usize>> {
-    let (buf, _got) = query_frame(
+    let cpus = query_record::<libc::n_job_cpus>(
         startup().job,
         c_bytes(libc::N_JOB_QUERY_CPUS),
         libc::N_JOB_CPUS_SCHEMA,
     )?;
-    let frame = buf.as_ptr().cast::<libc::n_frame>();
-    if unsafe { (*frame).payload_bytes } < size_of::<libc::n_job_cpus>() as u64 {
-        return Err(io::Error::UNKNOWN_THREAD_COUNT);
-    }
-    let cpus = unsafe { &*libc::n_frame_payload(frame).cast::<libc::n_job_cpus>() };
     NonZero::new(cpus.usable as usize).ok_or(io::Error::UNKNOWN_THREAD_COUNT)
 }
 

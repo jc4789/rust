@@ -20,7 +20,7 @@ use crate::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use crate::sync::{Arc, Mutex};
 use super::each_addr;
 use crate::sys::pal::{
-    align_up_8, create_cq, cvt, error, error_code, failed_with, n_text, unsupported,
+    align_up_8, create_cq, cvt, error, error_code, failed_with, frame_record, n_text, unsupported,
 };
 use crate::time::Duration;
 
@@ -1329,20 +1329,18 @@ pub fn lookup_host(host: &str, port: u16) -> io::Result<LookupHost> {
             if buf.is_null() || !unsafe { libc::n_frame_fits(buf, got) } {
                 return Err(error_code(libc::N_ERR_CORRUPT));
             }
-            if unsafe { libc::n_frame_is(buf, libc::N_SERVICE_RESULT_SCHEMA) }
-                && unsafe { (*buf).payload_bytes } >= size_of::<libc::n_service_result>() as u64
+            if let Ok(res) =
+                frame_record::<libc::n_service_result>(buf, got, libc::N_SERVICE_RESULT_SCHEMA)
             {
-                let res = unsafe { &*libc::n_frame_payload(buf).cast::<libc::n_service_result>() };
                 unsafe { libc::n_frame_close(buf, got) };
                 if res.result < 0 {
                     return Err(error(res.result));
                 }
                 break;
             }
-            if unsafe { libc::n_frame_is(buf, abi::NETWORK_RESOLVED_SCHEMA) }
-                && unsafe { (*buf).payload_bytes } >= size_of::<abi::NetworkResolved>() as u64
+            if let Ok(ans) =
+                frame_record::<abi::NetworkResolved>(buf, got, abi::NETWORK_RESOLVED_SCHEMA)
             {
-                let ans = unsafe { &*libc::n_frame_payload(buf).cast::<abi::NetworkResolved>() };
                 if ans.tag == 1 {
                     if ans.status == abi::DNS_OK && ans.addresses.count > 0 {
                         let ptr = unsafe {

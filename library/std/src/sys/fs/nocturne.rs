@@ -89,13 +89,12 @@ fn invalid(msg: &'static str) -> io::Error {
 }
 
 fn query_info_handle(handle: libc::n_handle) -> io::Result<FileAttr> {
-    let (buf, _got) = query_frame(handle, c_bytes(libc::N_STORE_QUERY_INFO), libc::N_STORE_INFO_SCHEMA)?;
-    let frame = buf.as_ptr().cast::<libc::n_frame>();
-    if unsafe { (*frame).payload_bytes } < size_of::<libc::n_store_info>() as u64 {
-        return Err(error_code(libc::N_ERR_CORRUPT));
-    }
-    let info = unsafe { &*libc::n_frame_payload(frame).cast::<libc::n_store_info>() };
-    let ty_bytes = frame_slice_bytes(frame, info.type_)?;
+    let (answer, info) = query_frame::<libc::n_store_info>(
+        handle,
+        c_bytes(libc::N_STORE_QUERY_INFO),
+        libc::N_STORE_INFO_SCHEMA,
+    )?;
+    let ty_bytes = frame_slice_bytes(answer.frame(), info.type_)?;
     let is_file = ty_bytes.as_slice() == c_bytes(libc::N_TYPE_FILE);
     let node_type = String::from_utf8_lossy(&ty_bytes).into_owned();
     Ok(FileAttr {

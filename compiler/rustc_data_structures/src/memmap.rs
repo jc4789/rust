@@ -267,24 +267,17 @@ impl Pages {
     }
 
     fn file_size(h: libc::n_handle) -> io::Result<u64> {
-        let mut words = [0u64; 128];
-        let frame = words.as_mut_ptr().cast::<libc::n_frame>();
-        let bytes = (words.len() * std::mem::size_of::<u64>()) as u64;
+        let mut info = libc::n_store_info::default();
+        let bytes = size_of_val(&info) as u64;
         let q = libc::n_text {
             utf8_ptr: libc::N_STORE_QUERY_INFO.as_ptr(),
             byte_len: (libc::N_STORE_QUERY_INFO.len() - 1) as u64,
         };
-        Self::check(unsafe { libc::n_handle_query(h, q, frame, bytes) })?;
-        unsafe {
-            if !libc::n_frame_fits(frame, bytes)
-                || !libc::n_frame_is(frame, libc::N_STORE_INFO_SCHEMA)
-                || (*frame).payload_bytes < std::mem::size_of::<libc::n_store_info>() as u64
-            {
-                return Err(io::Error::from(io::ErrorKind::InvalidData));
-            }
-            let info = &*libc::n_frame_payload(frame).cast::<libc::n_store_info>();
-            Ok(info.size)
-        }
+        let out = (&raw mut info).cast();
+        Self::check(unsafe {
+            libc::n_handle_query_read(h, q, libc::N_STORE_INFO_SCHEMA, out, bytes)
+        })?;
+        Ok(info.size)
     }
 
     /// A native result (`-N_ERR_*` when negative) as an `io::Result`.

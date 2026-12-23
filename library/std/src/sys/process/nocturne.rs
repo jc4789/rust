@@ -19,8 +19,8 @@ use crate::sys::fs::File;
 use crate::sys::pal::stream::{Standard, Stream};
 use crate::sys::pal::{
     STD_LAUNCH_SCHEMA, StdLaunchPayload, align_up_8, c_bytes, complete_path, create_cq, cvt,
-    cwd_bytes, error_code, failed_with, handle_type_name, n_text, open_store, query_frame,
-    resolve_parent, startup,
+    cwd_bytes, failed_with, handle_type_name, n_text, open_store, query_record, resolve_parent,
+    startup,
 };
 use crate::sys::pipe::{Pipe, pipe};
 use crate::{fmt, io};
@@ -524,17 +524,12 @@ impl From<u8> for ExitCode {
 }
 
 fn process_number(handle: libc::n_handle) -> u32 {
-    let Ok((buf, _got)) =
-        query_frame(handle, c_bytes(libc::N_PROCESS_QUERY_INFO), libc::N_PROCESS_INFO_SCHEMA)
-    else {
-        return 0;
-    };
-    let frame = buf.as_ptr().cast::<libc::n_frame>();
-    if unsafe { (*frame).payload_bytes } < size_of::<libc::n_process_info>() as u64 {
-        return 0;
-    }
-    let info = unsafe { &*libc::n_frame_payload(frame).cast::<libc::n_process_info>() };
-    info.number as u32
+    query_record::<libc::n_process_info>(
+        handle,
+        c_bytes(libc::N_PROCESS_QUERY_INFO),
+        libc::N_PROCESS_INFO_SCHEMA,
+    )
+    .map_or(0, |info| info.number as u32)
 }
 
 pub struct Process {
@@ -572,21 +567,16 @@ impl Process {
         if let Some(status) = self.status {
             return Ok(Some(status));
         }
-        let (buf, _got) = match query_frame(
+        let end = match query_record::<libc::n_process_end>(
             self.handle.as_raw_handle(),
             c_bytes(libc::N_PROCESS_QUERY_END),
             libc::N_PROCESS_END_SCHEMA,
         ) {
-            Ok(v) => v,
+            Ok(end) => end,
             Err(e) if e.raw_os_error() == Some(libc::N_ERR_NOT_READY as i32) => return Ok(None),
             Err(e) => return Err(e),
         };
-        let frame = buf.as_ptr().cast::<libc::n_frame>();
-        if unsafe { (*frame).payload_bytes } < size_of::<libc::n_process_end>() as u64 {
-            return Err(error_code(libc::N_ERR_CORRUPT));
-        }
-        let end = unsafe { &*libc::n_frame_payload(frame).cast::<libc::n_process_end>() };
-        let status = ExitStatus(read_end(end)?);
+        let status = ExitStatus(read_end(&end)?);
         self.status = Some(status);
         Ok(Some(status))
     }

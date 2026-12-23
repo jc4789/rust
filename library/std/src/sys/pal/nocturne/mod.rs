@@ -105,35 +105,68 @@ pub const fn align_up_8(n: usize) -> usize {
     (n + 7) & !7
 }
 
-/// ハンドルへの問い（`n_handle_query`）を 8 byte 揃えのバッファへ受け、`schema` と大きさを確かめて返す。
-pub fn query_frame(
+/// 形 `schema` のフレーム（`bytes` バイト）の中身の先頭の構造体。書いた側の構造体に無い欄は 0。
+pub fn frame_record<T: Copy + Default>(
+    frame: *const libc::n_frame,
+    bytes: u64,
+    schema: libc::n_schema,
+) -> io::Result<T> {
+    let mut out = T::default();
+    let r = unsafe {
+        libc::n_frame_read(frame, bytes, schema, (&raw mut out).cast(), size_of::<T>() as u64)
+    };
+    if r < 0 { Err(error_code(libc::N_ERR_CORRUPT)) } else { Ok(out) }
+}
+
+/// ハンドルへの問いの答えの、中身の先頭の構造体。答えた側の構造体に無い欄は 0。
+pub fn query_record<T: Copy + Default>(
     handle: libc::n_handle,
     name: &[u8],
     schema: libc::n_schema,
-) -> io::Result<(Vec<u64>, usize)> {
-    let mut words = 64usize;
-    loop {
-        let mut buf = vec![0u64; words];
-        let cap = buf.len() * size_of::<u64>();
-        let r = unsafe {
-            libc::n_handle_query(handle, n_text(name), buf.as_mut_ptr().cast::<libc::n_frame>(), cap as u64)
-        };
-        let got = cvt(r)? as usize;
-        if got > cap {
-            words = got.div_ceil(size_of::<u64>());
-            continue;
-        }
-        let frame = buf.as_ptr().cast::<libc::n_frame>();
-        let fits = unsafe { libc::n_frame_fits(frame, got as u64) };
-        let matches = fits && unsafe { libc::n_frame_is(frame, schema) };
-        if !matches {
-            return Err(error_code(libc::N_ERR_CORRUPT));
-        }
-        return Ok((buf, got));
+) -> io::Result<T> {
+    let mut out = T::default();
+    cvt(unsafe {
+        libc::n_handle_query_read(
+            handle,
+            n_text(name),
+            schema,
+            (&raw mut out).cast(),
+            size_of::<T>() as u64,
+        )
+    })?;
+    Ok(out)
+}
+
+/// ハンドルへの問いの答えのフレーム。落とす時に塊を返す。
+pub struct Answer(*mut libc::n_frame);
+
+impl Answer {
+    pub fn frame(&self) -> *const libc::n_frame {
+        self.0
     }
 }
 
-/// `query_frame` で受けたフレームの `n_frame_slice`（要素 1 byte）のバイト列を写す。
+impl Drop for Answer {
+    fn drop(&mut self) {
+        unsafe { libc::n_free(self.0.cast()) };
+    }
+}
+
+/// ハンドルへの問いの答えのフレームと、その中身の先頭の構造体。
+pub fn query_frame<T: Copy + Default>(
+    handle: libc::n_handle,
+    name: &[u8],
+    schema: libc::n_schema,
+) -> io::Result<(Answer, T)> {
+    let mut frame: *mut libc::n_frame = ptr::null_mut();
+    let mut bytes = 0u64;
+    cvt(unsafe { libc::n_handle_query_all(handle, n_text(name), &mut frame, &mut bytes) })?;
+    let answer = Answer(frame);
+    let record = frame_record(frame, bytes, schema)?;
+    Ok((answer, record))
+}
+
+/// `n_frame_fits` に合うフレームの `n_frame_slice`（要素 1 byte）のバイト列を写す。
 pub fn frame_slice_bytes(frame: *const libc::n_frame, slice: libc::n_frame_slice) -> io::Result<Vec<u8>> {
     if slice.count == 0 {
         return Ok(Vec::new());
@@ -155,13 +188,12 @@ pub fn handle_type_name(handle: libc::n_handle) -> io::Result<Vec<u8>> {
     if handle <= 0 {
         return Err(error_code(libc::N_ERR_NO_HANDLE));
     }
-    let (buf, _got) = query_frame(handle, c_bytes(libc::N_QUERY_TYPE), libc::N_TYPE_SCHEMA)?;
-    let frame = buf.as_ptr().cast::<libc::n_frame>();
-    if unsafe { (*frame).payload_bytes } < size_of::<libc::n_type_answer>() as u64 {
-        return Err(error_code(libc::N_ERR_CORRUPT));
-    }
-    let ans = unsafe { &*libc::n_frame_payload(frame).cast::<libc::n_type_answer>() };
-    frame_slice_bytes(frame, ans.name)
+    let (answer, ty) = query_frame::<libc::n_type_answer>(
+        handle,
+        c_bytes(libc::N_QUERY_TYPE),
+        libc::N_TYPE_SCHEMA,
+    )?;
+    frame_slice_bytes(answer.frame(), ty.name)
 }
 
 /// ストアのノード・ファイルの表示パス（問い `"path"`）。
@@ -169,13 +201,12 @@ pub fn handle_path(handle: libc::n_handle) -> io::Result<Vec<u8>> {
     if handle <= 0 {
         return Err(error_code(libc::N_ERR_NO_HANDLE));
     }
-    let (buf, _got) = query_frame(handle, c_bytes(libc::N_STORE_QUERY_PATH), libc::N_STORE_PATH_SCHEMA)?;
-    let frame = buf.as_ptr().cast::<libc::n_frame>();
-    if unsafe { (*frame).payload_bytes } < size_of::<libc::n_store_path>() as u64 {
-        return Err(error_code(libc::N_ERR_CORRUPT));
-    }
-    let ans = unsafe { &*libc::n_frame_payload(frame).cast::<libc::n_store_path>() };
-    frame_slice_bytes(frame, ans.path)
+    let (answer, place) = query_frame::<libc::n_store_path>(
+        handle,
+        c_bytes(libc::N_STORE_QUERY_PATH),
+        libc::N_STORE_PATH_SCHEMA,
+    )?;
+    frame_slice_bytes(answer.frame(), place.path)
 }
 
 /// `completion_queue` を作る。
@@ -279,7 +310,7 @@ struct CommandArg {
 }
 
 #[repr(C)]
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Default)]
 struct CommandStart {
     flags: u64,
     args: libc::n_frame_slice,
@@ -379,12 +410,10 @@ fn parse_startup_info() -> StartupInfo {
         command_out: None,
     };
 
-    if !start.frame.is_null() && unsafe { libc::n_frame_fits(start.frame, start.frame_bytes) } {
+    if !start.frame.is_null() {
         let frame = start.frame;
-        if unsafe { libc::n_frame_is(frame, STD_LAUNCH_SCHEMA) }
-            && unsafe { (*frame).payload_bytes } >= size_of::<StdLaunchPayload>() as u64
-        {
-            let p = unsafe { &*libc::n_frame_payload(frame).cast::<StdLaunchPayload>() };
+        let bytes = start.frame_bytes;
+        if let Ok(p) = frame_record::<StdLaunchPayload>(frame, bytes, STD_LAUNCH_SCHEMA) {
             if let Ok(raw_args) = frame_slice_bytes(frame, p.args) {
                 info.args = split_nul_items(&raw_args);
             }
@@ -399,13 +428,10 @@ fn parse_startup_info() -> StartupInfo {
             info.stdin = attached_handle(start, p.stdin_idx);
             info.stdout = attached_handle(start, p.stdout_idx);
             info.stderr = attached_handle(start, p.stderr_idx);
-        } else if unsafe { libc::n_frame_is(frame, N_COMMAND_START_SCHEMA) }
-            && unsafe { (*frame).payload_bytes } >= size_of::<CommandStart>() as u64
-        {
+        } else if let Ok(cs) = frame_record::<CommandStart>(frame, bytes, N_COMMAND_START_SCHEMA) {
             if !exe.is_empty() {
                 info.args.push(exe.clone());
             }
-            let cs = unsafe { &*libc::n_frame_payload(frame).cast::<CommandStart>() };
             if let Ok(cwd) = frame_slice_bytes(frame, cs.cwd_path) {
                 if !cwd.is_empty() {
                     info.initial_cwd = Some(cwd);
@@ -455,25 +481,23 @@ fn parse_startup_info() -> StartupInfo {
                     }
                 }
             }
-        } else if unsafe { libc::n_frame_is(frame, libc::N_PROGRAM_ACTION_SCHEMA) }
-            && unsafe { (*frame).payload_bytes } >= size_of::<libc::n_program_action>() as u64
+        } else if let Ok(p) =
+            frame_record::<libc::n_program_action>(frame, bytes, libc::N_PROGRAM_ACTION_SCHEMA)
         {
             if !exe.is_empty() {
                 info.args.push(exe.clone());
             }
-            let p = unsafe { &*libc::n_frame_payload(frame).cast::<libc::n_program_action>() };
             if let Ok(action) = frame_slice_bytes(frame, p.action) {
                 if !action.is_empty() {
                     info.args.push(action);
                 }
             }
-        } else if unsafe { libc::n_frame_is(frame, libc::N_PROGRAM_OPEN_SCHEMA) }
-            && unsafe { (*frame).payload_bytes } >= size_of::<libc::n_program_open_items>() as u64
+        } else if let Ok(p) =
+            frame_record::<libc::n_program_open_items>(frame, bytes, libc::N_PROGRAM_OPEN_SCHEMA)
         {
             if !exe.is_empty() {
                 info.args.push(exe.clone());
             }
-            let p = unsafe { &*libc::n_frame_payload(frame).cast::<libc::n_program_open_items>() };
             for i in 0..p.items.count {
                 let mut item = libc::n_program_item::default();
                 let bytes = size_of::<libc::n_program_item>() as u64;

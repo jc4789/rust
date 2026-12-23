@@ -14,9 +14,8 @@ use crate::ptr;
 use crate::sync::Mutex;
 use crate::sync::atomic::{AtomicU8, Ordering};
 use crate::sys::pal::{
-    align_up_8, c_bytes, cvt, error_code, failed_with, handle_type_name, n_text, store_append, store_read,
-    store_write,
-    startup_info, wait_handle,
+    align_up_8, c_bytes, cvt, error_code, failed_with, frame_record, handle_type_name, n_text,
+    startup_info, store_append, store_read, store_write, wait_handle,
 };
 
 /// 一回の送信の大きさの上限。
@@ -26,9 +25,23 @@ const SEND_MAX: usize = 1 << 20;
 const STD_STREAM_BYTES_SCHEMA: libc::n_schema =
     libc::n_schema { lo: 0x7374645f73747265, hi: 0x616d5f6279746573 };
 
+/// そのフレームの中身の先頭。データは、書いた側のこの構造体のすぐ後ろから `len` バイト。
 #[repr(C)]
+#[derive(Copy, Clone, Default)]
 struct StreamBytesHeader {
     len: u64,
+}
+
+/// フレームを書いた側の `StreamBytesHeader` の大きさ（頭が `record_bytes` を持たなければ、ここの大きさ）。
+/// `frame` は `n_frame_fits` に合うこと。
+fn stream_header_bytes(frame: *const libc::n_frame) -> usize {
+    unsafe {
+        if (*frame).header_bytes < size_of::<libc::n_frame>() as u64 {
+            size_of::<StreamBytesHeader>()
+        } else {
+            (*frame).record_bytes as usize
+        }
+    }
 }
 
 /// アプリの標準の流れの一つ。
@@ -160,21 +173,17 @@ impl Stream {
         }
         let bytes = r as u64;
         let out = if !buf.is_null() && unsafe { libc::n_frame_fits(buf, bytes) } {
-            let payload = unsafe { libc::n_frame_payload(buf).cast::<u8>() };
-            let payload_len = unsafe { (*buf).payload_bytes } as usize;
-            if unsafe { libc::n_frame_is(buf, STD_STREAM_BYTES_SCHEMA) }
-                && payload_len >= size_of::<StreamBytesHeader>()
-            {
-                let hdr = unsafe { &*payload.cast::<StreamBytesHeader>() };
-                let avail = payload_len - size_of::<StreamBytesHeader>();
-                let len = (hdr.len as usize).min(avail);
-                let data = unsafe {
-                    crate::slice::from_raw_parts(payload.add(size_of::<StreamBytesHeader>()), len)
-                };
-                data.to_vec()
-            } else {
-                let data = unsafe { crate::slice::from_raw_parts(payload, payload_len) };
-                data.to_vec()
+            // SAFETY: n_frame_fits で中身の全部がフレームの中にあることを確かめた。
+            let payload = unsafe {
+                let len = (*buf).payload_bytes as usize;
+                crate::slice::from_raw_parts(libc::n_frame_payload(buf).cast::<u8>(), len)
+            };
+            match frame_record::<StreamBytesHeader>(buf, bytes, STD_STREAM_BYTES_SCHEMA) {
+                Ok(hdr) => {
+                    let data = &payload[stream_header_bytes(buf).min(payload.len())..];
+                    data[..(hdr.len as usize).min(data.len())].to_vec()
+                }
+                Err(_) => payload.to_vec(),
             }
         } else {
             Vec::new()
