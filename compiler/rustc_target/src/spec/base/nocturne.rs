@@ -6,7 +6,8 @@
 //! ライブラリー（中核の `core.NLIB` など）だけである。
 
 use crate::spec::{
-    BinaryFormat, LinkerFlavor, Os, PanicStrategy, RelocModel, TargetOptions, TlsModel,
+    BinaryFormat, LinkerFlavor, MergeFunctions, Os, PanicStrategy, RelocModel, TargetOptions,
+    TlsModel,
 };
 
 pub(crate) fn opts() -> TargetOptions {
@@ -41,6 +42,8 @@ pub(crate) fn opts() -> TargetOptions {
         main_needs_argc_argv: false,
         // 全部の間接の呼び出しを、関数の型の識別子で照らす（§0「前向きの CFI」）。
         forward_cfi: true,
+        // 識別子は関数に一つなので、中身が同じでも型の違う関数を一つにまとめない。
+        merge_functions: MergeFunctions::Disabled,
         has_thread_local: true,
         // スレッドごとのデータはエクスポートにならない（docs/nos.md の 3.6）。
         dll_tls_export: false,
