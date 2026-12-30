@@ -285,9 +285,7 @@ dependencies = [
 
 [[package]]
 name = "getrandom"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73fea8450eea4bac3940448fb7ae50d91f034f941199fcd9d909a5a07aa455f0"
+version = "0.3.3"
 dependencies = [
  "cfg-if",
  "libc",
@@ -629,7 +627,6 @@ dependencies = [
 name = "shim_utils"
 version = "0.0.0"
 dependencies = [
- "libc",
  "tempfile",
 ]
 
@@ -681,11 +678,10 @@ dependencies = [
 [[package]]
 name = "tempfile"
 version = "3.27.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
  "getrandom",
+ "libc",
  "once_cell",
  "rustix",
  "windows-sys",

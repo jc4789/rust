@@ -22,7 +22,11 @@ pub struct ArgFileCommand {
 
 impl ArgFileCommand {
     pub fn new<S: AsRef<OsStr>>(program: S) -> Self {
-        let command = Command::new(program);
+        #[allow(unused_mut)]
+        let mut command = Command::new(program);
+        // Nocturne のプロセスは、明示された値だけを受ける。cargo が渡した値は、本物の rustc と rustdoc が読む。
+        #[cfg(target_os = "nocturne")]
+        command.envs(std::env::vars_os());
         Self { command, args: Vec::new() }
     }
     pub fn arg<S: AsRef<OsStr>>(&mut self, arg: S) -> &mut Self {
@@ -77,9 +81,9 @@ impl ArgFileCommand {
         #[cfg(unix)]
         let threshold: usize =
             std::env::var("ARG_MAX").ok().and_then(|v| v.parse().ok()).unwrap_or(1024 * 1024);
-        // Nocturne は引数と環境の文字列とその指し手の表を合わせて KABI_LAUNCH_MAX_BYTES まで渡す。環境の分を残して半分。
+        // Nocturne の起動のフレームに、大きさの上限は無い。
         #[cfg(target_os = "nocturne")]
-        let threshold: usize = libc::KABI_LAUNCH_MAX_BYTES as usize / 2;
+        let threshold: usize = usize::MAX;
 
         let total_arg_len: usize = self.args.iter().map(|a| a.len() + 1).sum();
         if total_arg_len <= threshold {

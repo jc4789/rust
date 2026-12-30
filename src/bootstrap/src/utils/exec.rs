@@ -256,7 +256,12 @@ pub(crate) struct BootstrapCommand {
 impl<'a> BootstrapCommand {
     #[track_caller]
     pub(crate) fn new<S: AsRef<OsStr>>(program: S) -> Self {
-        Command::new(program).into()
+        #[allow(unused_mut)]
+        let mut command = Command::new(program);
+        // Nocturne のプロセスは、明示された値だけを受ける。bootstrap が受けた値は、bootstrap が明示して渡す。
+        #[cfg(target_os = "nocturne")]
+        command.envs(std::env::vars_os());
+        command.into()
     }
     pub(crate) fn arg<S: AsRef<OsStr>>(&mut self, arg: S) -> &mut Self {
         self.command.arg(arg.as_ref());

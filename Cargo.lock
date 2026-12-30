@@ -5442,7 +5442,6 @@ dependencies = [
 name = "shim_utils"
 version = "0.0.0"
 dependencies = [
- "libc",
  "tempfile",
 ]
 

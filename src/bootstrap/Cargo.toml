@@ -106,6 +106,8 @@ libc = { path = "../../nocturne-crates/libc-0.2.191" }
 # Nocturne の項を足した crates.io の crate（nocturne-crates、Nocturne の ports/rust/build.py が取り出す）。
 cc = { path = "../../nocturne-crates/cc-1.4.3" }
 filetime = { path = "../../nocturne-crates/filetime-0.2.29" }
+getrandom = { path = "../../nocturne-crates/getrandom-0.3.3" }
 lzma-sys = { path = "../../nocturne-crates/lzma-sys-0.1.20" }
 tar = { path = "../../nocturne-crates/tar-0.4.46" }
+tempfile = { path = "../../nocturne-crates/tempfile-3.27.0" }
 home = { path = "../../nocturne-crates/home-0.5.12" }
