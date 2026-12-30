@@ -1,7 +1,6 @@
-//! 標準の入出力：起動フレーム（`STD_LAUNCH_SCHEMA`）で渡された入力・出力・記録の流れ。
+//! 標準の入出力：コマンドの起動のフレーム（`N_COMMAND_START_SCHEMA`）で渡された、入力と出力のチャンネル。
 //!
-//! 管（チャンネル）やファイルが渡されればそこへ読み書きし、標準出力・標準エラーにハンドルが渡されていない時は
-//! OS の `"systemlog"` へ `n_log` で書く。標準入力が無い時は EOF（0）を返す。読み書きは `sys::pal::stream`。
+//! 出力のチャンネルが無い時は、標準出力も標準エラーも、OS の `"systemlog"` へ `n_log` で書く。標準入力が無い時は EOF（0）を返す。読み書きは `sys::pal::stream`。
 
 use crate::io::{self, IoSlice};
 use crate::sys::pal::stream::{Standard, Stream};
@@ -42,7 +41,7 @@ impl io::Write for Stdout {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        Ok(())
+        STDOUT.flush()
     }
 }
 
@@ -62,7 +61,7 @@ impl io::Write for Stderr {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        Ok(())
+        STDERR.flush()
     }
 }
 

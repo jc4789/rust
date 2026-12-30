@@ -1,8 +1,11 @@
-//! プロセスの起動（docs/nocturne-native-abi.md §5）：`n_process_launch` と `struct n_launch`。
+//! プロセスの起動：`n_process_launch` と、OS のコマンドの起動のフレーム（`N_COMMAND_START_SCHEMA`）。
 //!
-//! fork と exec は無い。子は `STD_LAUNCH_SCHEMA` の起動 `NFrame` と添付ハンドルで引数、環境、作業
-//! ディレクトリー、標準の入出力、引き渡すハンドルを受ける。管はチャンネルの対（`sys::pipe`）。終わりは
-//! プロセスのハンドルを見張り（`N_PROCESS_ENDED`）、問い `"end"`（`N_PROCESS_END_SCHEMA`）で読む。
+//! fork と exec は無い。子は、型付きの引数、作業ディレクトリーのノード、入力と出力のチャンネルを受けるので、どの言語の
+//! プログラムも起こせる。触れてよいノードは、このプロセスが起動の時に借りた物を、同じ権利で貸す。環境変数と、番号で渡す
+//! ハンドルは、Rust のプロセスだけが読む続き（`Extra`）で渡す。
+//!
+//! 子の出力のチャンネルは一つで、標準エラーの文字は旗で分かる。標準出力と標準エラーの行き先が親の同じ流れでない時は、
+//! 中継のスレッドが分ける。終わりはプロセスのハンドルを見張り（`N_PROCESS_ENDED`）、問い `"end"` で読む。
 
 use super::env::{CommandEnv, CommandEnvs, CommandResolvedEnvs};
 pub use crate::ffi::OsString as EnvKey;
@@ -17,13 +20,15 @@ use crate::ptr;
 use crate::sync::Arc;
 use crate::sys::fs::File;
 use crate::sys::pal::stream::{Standard, Stream};
+use crate::sys::stdio::{Stderr, Stdout};
 use crate::sys::pal::{
-    STD_LAUNCH_SCHEMA, StdLaunchPayload, align_up_8, c_bytes, complete_path, create_cq, cvt,
-    cwd_bytes, failed_with, handle_type_name, n_text, open_store, query_record, resolve_parent,
-    startup,
+    EXTRA_MARK, Extra, align_up_8, c_bytes, complete_path, create_cq, cvt, cwd_bytes,
+    duplicate_with, failed_with, handle_access, handle_type_name, lendable_nodes, n_text,
+    open_folder, open_store, program_path, query_record, resolve_parent, startup, startup_info,
 };
 use crate::sys::pipe::{Pipe, pipe};
-use crate::{fmt, io};
+use crate::thread::{Builder, JoinHandle};
+use crate::{fmt, io, slice};
 
 pub type ChildPipe = Pipe;
 
@@ -42,7 +47,7 @@ pub struct Command {
 pub enum Stdio {
     /// このプロセスの同じ標準の流れ。
     Inherit,
-    /// 流れを渡さない：子のその流れは無い。
+    /// 書いた物は消え、読む物は無い。
     Null,
     /// 新しい管。このプロセスの側は `StdioPipes` に入る。
     MakePipe,
@@ -131,153 +136,196 @@ impl Command {
         self.cwd.as_ref().map(|cs| Path::new(cs))
     }
 
-    /// 起動するプログラムのノードハンドルと（入口ファイル指定なら）イメージ名を解決する。
+    /// 起動するプログラムのノードと、入口のイメージの名前（空なら、ノードが宣言する入口）。名前だけのプログラムは、この
+    /// プログラムの隣から探す。
     fn resolve_program(&self) -> io::Result<(OwnedHandle, Vec<u8>)> {
-        let full = complete_path(Path::new(&self.program))?;
-        // まずノードとして起動権利付きで開くことを試みる。
-        if let Ok(h) = open_store(&full, libc::N_STORE_ACCESS_LAUNCH, 0, None) {
-            if let Ok(ty) = handle_type_name(h.as_raw_handle()) {
-                if ty.as_slice() != c_bytes(libc::N_TYPE_FILE) {
-                    return Ok((h, Vec::new()));
-                }
-            }
+        let name = Path::new(&self.program);
+        let mut full = complete_path(name)?;
+        if name.parent().is_some_and(|folder| folder.as_os_str().is_empty()) {
+            full = program_path()?;
+            full.push(b'\\');
+            full.extend_from_slice(self.program.as_encoded_bytes());
         }
-        // ファイルパス（例：`C:\Programs\Foo\foo.NOS`）なら親ノードを LAUNCH 権利で開き、ファイル名を image に渡す。
-        let (parent_full_node, image_name) = resolve_parent(&full, false)?;
-        let parent_path = crate::sys::pal::handle_path(parent_full_node.as_raw_handle())?;
-        drop(parent_full_node);
-        let program_node = open_store(&parent_path, libc::N_STORE_ACCESS_LAUNCH, 0, None)?;
-        Ok((program_node, image_name))
+        let launch = libc::N_STORE_ACCESS_LAUNCH;
+        if let Ok(node) = open_store(&full, launch, 0, None)
+            && handle_type_name(node.as_raw_handle())? != c_bytes(libc::N_TYPE_FILE)
+        {
+            return Ok((node, Vec::new()));
+        }
+        let (folder, mut image) = resolve_parent(&full, false)?;
+        if open_store(&full, libc::N_STORE_ACCESS_READ, 0, None).is_err() {
+            image.extend_from_slice(b".NOS");
+            full.extend_from_slice(b".NOS");
+            open_store(&full, libc::N_STORE_ACCESS_READ, 0, None)?;
+        }
+        let folder = crate::sys::pal::handle_path(folder.as_raw_handle())?;
+        Ok((open_store(&folder, launch, 0, None)?, image))
     }
 
     pub fn spawn(&mut self, default: Stdio, needs_stdin: bool) -> io::Result<(Process, StdioPipes)> {
-        let (program_node, image_name) = self.resolve_program()?;
-
-        let mut arguments = Vec::new();
-        for a in &self.args {
-            push_item(&mut arguments, a.as_encoded_bytes())?;
-        }
-        let mut environment = Vec::new();
-        for (k, v) in self.env.capture() {
-            let mut kv = k.into_encoded_bytes();
-            kv.push(b'=');
-            kv.extend_from_slice(v.as_encoded_bytes());
-            push_item(&mut environment, &kv)?;
-        }
+        let (program, image) = self.resolve_program()?;
         let folder = match &self.cwd {
             Some(dir) => complete_path(Path::new(dir))?,
-            None => cwd_bytes().unwrap_or_default(),
+            None => cwd_bytes()?,
+        };
+        let folder_node = match open_folder(&folder) {
+            Ok(node) => Some(node),
+            Err(e) if self.cwd.is_some() => return Err(e),
+            Err(_) => None,
         };
 
         let stdin = self.stdin.as_ref().unwrap_or(if needs_stdin { &default } else { &Stdio::Null });
         let stdout = self.stdout.as_ref().unwrap_or(&default);
         let stderr = self.stderr.as_ref().unwrap_or(&default);
         let mut ours = StdioPipes { stdin: None, stdout: None, stderr: None };
-        let (h0, k0) = stdin.child_end(Standard::Input, &mut |p| ours.stdin = Some(p))?;
-        let (h1, k1) = stdout.child_end(Standard::Output, &mut |p| ours.stdout = Some(p))?;
-        let (h2, k2) = stderr.child_end(Standard::Log, &mut |p| ours.stderr = Some(p))?;
+        let input = stdin.input(&mut |pipe| ours.stdin = Some(pipe))?;
+        let output = ChildOutput::new(
+            stdout.sink(Standard::Output, &mut |pipe| ours.stdout = Some(pipe))?,
+            stderr.sink(Standard::Log, &mut |pipe| ours.stderr = Some(pipe))?,
+        )?;
 
-        // 添付ハンドル配列を組み立てる（1-based 番号でフレーム内から参照）。
         let mut attached: Vec<libc::n_handle> = Vec::new();
-        let mut push_handle = |h: RawHandle| -> u64 {
-            if h > 0 {
-                attached.push(h);
-                attached.len() as u64
-            } else {
-                0
+        let mut attach = |handle: libc::n_handle| -> u64 {
+            if handle <= 0 {
+                return 0;
             }
+            let at = attached.iter().position(|&h| h == handle).unwrap_or_else(|| {
+                attached.push(handle);
+                attached.len() - 1
+            });
+            at as u64 + 1
         };
-        let stdin_idx = push_handle(h0);
-        let stdout_idx = push_handle(h1);
-        let stderr_idx = push_handle(h2);
-        let mut passed_pairs: Vec<[u64; 2]> = Vec::with_capacity(self.passed.len());
-        for &(num, h) in &self.passed {
-            let idx = push_handle(h);
-            if idx != 0 {
-                passed_pairs.push([num as u64, idx]);
-            }
+        let mut start = libc::n_command_start {
+            flags: if input.handle() > 0 { libc::N_COMMAND_START_PIPE_IN } else { 0 },
+            cwd: attach(folder_node.as_ref().map_or(0, |node| node.as_raw_handle())),
+            out: attach(output.handle),
+            in_: attach(input.handle()),
+            volume: attach(startup_info().volume),
+            ..Default::default()
+        };
+        for node in lendable_nodes() {
+            attach(node);
         }
-
-        // `STD_LAUNCH_SCHEMA` の起動 NFrame を組む。
-        let head_len = size_of::<libc::n_frame>();
-        let fixed_len = size_of::<StdLaunchPayload>();
-        let args_at = head_len + fixed_len;
-        let env_at = args_at + align_up_8(arguments.len());
-        let cwd_at = env_at + align_up_8(environment.len());
-        let passed_bytes = passed_pairs.len() * size_of::<[u64; 2]>();
-        let passed_at = cwd_at + align_up_8(folder.len());
-        let total_len = passed_at + align_up_8(passed_bytes);
-        let payload_len = total_len - head_len;
-
-        let mut words = vec![0u64; total_len / size_of::<u64>()];
-        let raw = words.as_mut_ptr().cast::<u8>();
-        unsafe {
-            ptr::write(
-                raw.cast::<libc::n_frame>(),
-                libc::n_frame_head(STD_LAUNCH_SCHEMA, fixed_len as u64, payload_len as u64, 0),
-            );
-            ptr::write(
-                raw.add(head_len).cast::<StdLaunchPayload>(),
-                StdLaunchPayload {
-                    args: libc::n_frame_slice {
-                        at: if arguments.is_empty() { 0 } else { args_at as u64 },
-                        count: arguments.len() as u64,
-                    },
-                    env: libc::n_frame_slice {
-                        at: if environment.is_empty() { 0 } else { env_at as u64 },
-                        count: environment.len() as u64,
-                    },
-                    cwd: libc::n_frame_slice {
-                        at: if folder.is_empty() { 0 } else { cwd_at as u64 },
-                        count: folder.len() as u64,
-                    },
-                    stdin_idx,
-                    stdout_idx,
-                    stderr_idx,
-                    passed: libc::n_frame_slice {
-                        at: if passed_pairs.is_empty() { 0 } else { passed_at as u64 },
-                        count: passed_pairs.len() as u64,
-                    },
-                },
-            );
-            if !arguments.is_empty() {
-                ptr::copy_nonoverlapping(arguments.as_ptr(), raw.add(args_at), arguments.len());
-            }
-            if !environment.is_empty() {
-                ptr::copy_nonoverlapping(environment.as_ptr(), raw.add(env_at), environment.len());
-            }
-            if !folder.is_empty() {
-                ptr::copy_nonoverlapping(folder.as_ptr(), raw.add(cwd_at), folder.len());
-            }
-            if !passed_pairs.is_empty() {
-                ptr::copy_nonoverlapping(
-                    passed_pairs.as_ptr().cast::<u8>(),
-                    raw.add(passed_at),
-                    passed_bytes,
-                );
-            }
+        // 引数がこのプログラムのノードの中を指すなら、読むだけの権利で貸す。
+        let own = self.own_node_for_child()?;
+        if let Some(own) = &own {
+            attach(own.as_raw_handle());
         }
+        let passed: Vec<[u64; 2]> =
+            self.passed.iter().map(|&(number, handle)| [number as u64, attach(handle)]).collect();
 
+        let mut frame = LaunchFrame::new();
+        let mut items = Vec::with_capacity(self.args.len() - 1);
+        for argument in &self.args[1..] {
+            items.push(libc::n_command_arg {
+                kind: libc::N_COMMAND_ARG_TEXT,
+                text: frame.add(argument.as_encoded_bytes()),
+                ..Default::default()
+            });
+        }
+        start.args = frame.add(&items);
+        start.cwd_path = frame.add(&folder);
+        let mut environment = Vec::new();
+        for (name, value) in self.env.capture() {
+            let mut item = name.into_encoded_bytes();
+            item.push(b'=');
+            item.extend_from_slice(value.as_encoded_bytes());
+            push_item(&mut environment, &item)?;
+        }
+        if !environment.is_empty() || !passed.is_empty() {
+            let extra = Extra {
+                environment: frame.add(&environment),
+                passed: frame.add(&passed),
+                mark: EXTRA_MARK,
+            };
+            frame.add(&[extra]);
+        }
+        let words = frame.finish(start);
+
+        let relay = output.start()?;
         let launch = libc::n_launch {
             bytes: size_of::<libc::n_launch>() as u64,
-            program: program_node.as_raw_handle(),
+            program: program.as_raw_handle(),
             job: startup().job,
-            frame: raw.cast::<libc::n_frame>(),
-            frame_bytes: total_len as u64,
-            handles: if attached.is_empty() { ptr::null() } else { attached.as_ptr() },
+            frame: words.as_ptr().cast(),
+            frame_bytes: size_of_val(words.as_slice()) as u64,
+            handles: attached.as_ptr(),
             handle_count: attached.len() as u64,
             failure: ptr::null_mut(),
             failure_bytes: 0,
-            image: n_text(&image_name),
+            image: n_text(&image),
         };
         let mut child: libc::n_handle = 0;
         let r = unsafe { libc::n_process_launch(&launch, &mut child) };
-        // 子は自分の参照を持つ：新しい管の子の端はここで閉じる。
-        drop((k0, k1, k2));
+        // 子は自分の参照を持つ。チャンネルの子の端は、ここで閉じる。
+        drop(input);
+        let relay = relay.launched();
         cvt(r)?;
         // SAFETY: n_process_launch が開いたプロセスのハンドルで、ほかに持ち主は無い。
         let handle = unsafe { OwnedHandle::from_raw_handle(child) };
-        Ok((Process { handle, status: None }, ours))
+        Ok((Process { handle, status: None, relay }, ours))
+    }
+
+    /// 引数がこのプログラムのノードの中のパスを含むなら、そのノードを読むだけの権利で。
+    fn own_node_for_child(&self) -> io::Result<Option<OwnedHandle>> {
+        let own = program_path()?;
+        let mentions = |argument: &OsString| {
+            argument
+                .as_encoded_bytes()
+                .windows(own.len().max(1))
+                .any(|part| part.eq_ignore_ascii_case(&own))
+        };
+        if own.is_empty() || !self.args[1..].iter().any(mentions) {
+            return Ok(None);
+        }
+        let node = startup().program;
+        let access = handle_access(node)? & (libc::N_STORE_ACCESS_READ | libc::N_ACCESS_COMMON);
+        duplicate_with(node, access).map(Some)
+    }
+}
+
+/// 起動のフレーム。中身は、コマンドの起動の構造体と、その後ろに足した並び。
+struct LaunchFrame(Vec<u8>);
+
+impl LaunchFrame {
+    const HEAD: usize = size_of::<libc::n_frame>();
+    const FIXED: usize = size_of::<libc::n_command_start>();
+
+    fn new() -> LaunchFrame {
+        LaunchFrame(vec![0; Self::HEAD + Self::FIXED])
+    }
+
+    /// 並びを足し、その場所を返す。
+    fn add<T: Copy>(&mut self, list: &[T]) -> libc::n_frame_slice {
+        if list.is_empty() {
+            return libc::n_frame_slice::default();
+        }
+        let at = self.0.len() as u64;
+        // SAFETY: list の全部のバイトを読む。T は埋め草の無い、整数だけの構造体か byte。
+        self.0.extend_from_slice(unsafe {
+            slice::from_raw_parts(list.as_ptr().cast::<u8>(), size_of_val(list))
+        });
+        self.0.resize(align_up_8(self.0.len()), 0);
+        libc::n_frame_slice { at, count: list.len() as u64 }
+    }
+
+    /// 頭と構造体を書いた、8 byte の境から始まるフレーム。
+    fn finish(self, start: libc::n_command_start) -> Vec<u64> {
+        let mut words = vec![0u64; self.0.len() / size_of::<u64>()];
+        let payload = (self.0.len() - Self::HEAD) as u64;
+        let frame = words.as_mut_ptr().cast::<u8>();
+        // SAFETY: words は self.0 と同じ大きさで、頭と構造体は new が空けた所に入る。
+        unsafe {
+            ptr::copy_nonoverlapping(self.0.as_ptr(), frame, self.0.len());
+            frame.cast::<libc::n_frame>().write(libc::n_frame_head(
+                libc::N_COMMAND_START_SCHEMA,
+                Self::FIXED as u64,
+                payload,
+                0,
+            ));
+            frame.add(Self::HEAD).cast::<libc::n_command_start>().write(start);
+        }
+        words
     }
 }
 
@@ -291,21 +339,157 @@ fn push_item(list: &mut Vec<u8>, item: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// 子の入力のチャンネル。
+enum ChildInput {
+    None,
+    Borrowed(RawHandle),
+    Shared(Arc<Stream>),
+    End(Pipe),
+}
+
+impl ChildInput {
+    /// 子へ渡すハンドル。無ければ 0。
+    fn handle(&self) -> RawHandle {
+        match self {
+            ChildInput::None => 0,
+            ChildInput::Borrowed(handle) => (*handle).max(0),
+            ChildInput::Shared(stream) => stream.raw(),
+            ChildInput::End(pipe) => pipe.as_handle().as_raw_handle(),
+        }
+    }
+}
+
+/// 子の標準出力か標準エラーの行き先。
+enum Sink {
+    Parent(Standard),
+    Nowhere,
+    File(File),
+    Stream(Arc<Stream>),
+}
+
+impl Sink {
+    fn write(&self, mut bytes: &[u8]) -> io::Result<()> {
+        while !bytes.is_empty() {
+            let n = match self {
+                Sink::Parent(Standard::Log) => io::Write::write(&mut Stderr::new(), bytes)?,
+                Sink::Parent(_) => io::Write::write(&mut Stdout::new(), bytes)?,
+                Sink::Nowhere => return Ok(()),
+                Sink::File(file) => file.write(bytes)?,
+                Sink::Stream(stream) => stream.write(bytes)?,
+            };
+            bytes = &bytes[n..];
+        }
+        Ok(())
+    }
+
+    /// 中身を読む相手がこのプロセスの外にいるか、ファイルか：子の終わりを待つ者は、書き終わりも待つ。
+    fn is_waited(&self) -> bool {
+        matches!(self, Sink::Parent(_) | Sink::File(_))
+    }
+}
+
+/// 子の出力のチャンネル。
+struct ChildOutput {
+    /// 子へ渡すハンドル。
+    handle: RawHandle,
+    split: Option<Split>,
+}
+
+/// 一つのチャンネルの出力を、二つの行き先に分ける。
+struct Split {
+    ours: Stream,
+    theirs: OwnedHandle,
+    out: Sink,
+    err: Sink,
+}
+
+/// 動いている中継。
+struct Relay {
+    theirs: Option<OwnedHandle>,
+    waited: Option<JoinHandle<()>>,
+}
+
+impl ChildOutput {
+    fn new(out: Sink, err: Sink) -> io::Result<ChildOutput> {
+        if let (Sink::Parent(Standard::Output), Sink::Parent(Standard::Log)) = (&out, &err) {
+            return Ok(ChildOutput { handle: Standard::Output.raw().max(0), split: None });
+        }
+        let (mut a, mut b): (libc::n_handle, libc::n_handle) = (0, 0);
+        cvt(unsafe { libc::n_channel_create(startup().job, &mut a, &mut b) })?;
+        // SAFETY: n_channel_create が開いた二つのハンドルで、ほかに持ち主は無い。
+        let (ours, theirs) =
+            unsafe { (OwnedHandle::from_raw_handle(a), OwnedHandle::from_raw_handle(b)) };
+        let split = Split { ours: Stream::owned(ours), theirs, out, err };
+        Ok(ChildOutput { handle: b, split: Some(split) })
+    }
+
+    /// 中継を始める。子の端が閉じれば、チャンネルに残った物を送り終えて止まる。
+    fn start(self) -> io::Result<Relay> {
+        let Some(Split { ours, theirs, out, err }) = self.split else {
+            return Ok(Relay { theirs: None, waited: None });
+        };
+        let waited = out.is_waited() || err.is_waited();
+        let thread = Builder::new().spawn(move || {
+            while let Ok(Some(message)) = ours.receive(true) {
+                // 行き先が閉じていれば、その分は捨てる。子は止めない。
+                let _ = if message.log { err.write(&message.bytes) } else { out.write(&message.bytes) };
+            }
+        })?;
+        Ok(Relay { theirs: Some(theirs), waited: waited.then_some(thread) })
+    }
+}
+
+impl Relay {
+    /// 子が起動した：このプロセスの持つ子の端を閉じ、子の終わりと一緒に待つスレッドを返す。
+    fn launched(self) -> Option<JoinHandle<()>> {
+        drop(self.theirs);
+        self.waited
+    }
+}
+
 impl Stdio {
-    /// 子の標準の流れ `which` に渡すハンドル（0 以下：無し）。新しい管はこのプロセスの端を `ours` へ
-    /// 渡し、子の端を返す（起動まで開いておき、起動の後に閉じる）。
-    fn child_end(&self, which: Standard, ours: &mut dyn FnMut(Pipe)) -> io::Result<(RawHandle, Option<Pipe>)> {
+    /// 子の標準入力。新しい管は、このプロセスの端を `ours` へ渡す。
+    fn input(&self, ours: &mut dyn FnMut(Pipe)) -> io::Result<ChildInput> {
         Ok(match self {
-            Stdio::Inherit => (which.raw(), None),
-            Stdio::Null => (0, None),
-            Stdio::ParentStdio(parent) => (parent.raw(), None),
+            Stdio::Inherit | Stdio::ParentStdio(Standard::Input) => {
+                ChildInput::Borrowed(Standard::Input.raw())
+            }
+            Stdio::Null | Stdio::ParentStdio(_) => ChildInput::None,
             Stdio::MakePipe => {
                 let (mine, theirs) = pipe()?;
                 ours(mine);
-                (theirs.as_handle().as_raw_handle(), Some(theirs))
+                ChildInput::End(theirs)
             }
-            Stdio::File(file) => (file.as_handle().as_raw_handle(), None),
-            Stdio::Pipe(stream) => (stream.raw(), None),
+            Stdio::File(file) => {
+                let (mine, theirs) = pipe()?;
+                let file = file.duplicate()?;
+                Builder::new().spawn(move || {
+                    let mut chunk = vec![0; 1 << 16];
+                    while let Ok(n @ 1..) = file.read(&mut chunk) {
+                        if Sink::Stream(mine.share()).write(&chunk[..n]).is_err() {
+                            break;
+                        }
+                    }
+                })?;
+                ChildInput::End(theirs)
+            }
+            Stdio::Pipe(stream) => ChildInput::Shared(stream.clone()),
+        })
+    }
+
+    /// 子の標準出力か標準エラー（`which`）の行き先。新しい管は、このプロセスの端を `ours` へ渡す。
+    fn sink(&self, which: Standard, ours: &mut dyn FnMut(Pipe)) -> io::Result<Sink> {
+        Ok(match self {
+            Stdio::Inherit => Sink::Parent(which),
+            Stdio::ParentStdio(parent) => Sink::Parent(*parent),
+            Stdio::Null => Sink::Nowhere,
+            Stdio::MakePipe => {
+                let (mine, theirs) = pipe()?;
+                ours(mine);
+                Sink::Stream(theirs.share())
+            }
+            Stdio::File(file) => Sink::File(file.duplicate()?),
+            Stdio::Pipe(stream) => Sink::Stream(stream.clone()),
         })
     }
 }
@@ -536,6 +720,8 @@ pub struct Process {
     handle: OwnedHandle,
     /// 一度読んだ終わり方（記録はハンドルが閉じるまで残るが、読み直さない）。
     status: Option<ExitStatus>,
+    /// 子の出力を、このプロセスの出力かファイルへ書いているスレッド。
+    relay: Option<JoinHandle<()>>,
 }
 
 impl Process {
@@ -596,6 +782,9 @@ impl Process {
         })?;
         loop {
             if let Some(status) = self.try_wait()? {
+                if let Some(relay) = self.relay.take() {
+                    let _ = relay.join();
+                }
                 return Ok(status);
             }
             let mut comp = libc::n_completion::default();

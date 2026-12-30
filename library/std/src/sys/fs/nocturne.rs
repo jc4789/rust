@@ -11,12 +11,12 @@ use crate::fs::TryLockError;
 use crate::hash::Hash;
 use crate::io::{self, BorrowedCursor, IoSlice, IoSliceMut, SeekFrom};
 use crate::mem::size_of;
-use crate::os::nocturne::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
+use crate::os::nocturne::io::{AsHandle, AsRawHandle, BorrowedHandle, OwnedHandle};
 use crate::path::{Path, PathBuf};
 use crate::sync::atomic::{AtomicU64, Ordering};
 pub use crate::sys::fs::common::{Dir, ExtraHomeDirs, ExtraMediaDirs, copy, exists, remove_dir_all};
 use crate::sys::pal::{
-    c_bytes, cvt, error_code, failed_with, frame_slice_bytes, handle_path, call_wait, n_text, store_append, store_read, store_write,
+    c_bytes, cvt, duplicate, error_code, failed_with, frame_slice_bytes, handle_path, call_wait, n_text, store_append, store_read, store_write,
     open_store, path_from_bytes, query_frame, resolve_parent, unsupported, with_complete_path,
 };
 use crate::sys::time::SystemTime;
@@ -469,10 +469,8 @@ impl File {
 
     /// 同じハンドルの複製（`n_handle_duplicate`、位置は写す）。
     pub fn duplicate(&self) -> io::Result<File> {
-        let mut dup: libc::n_handle = 0;
-        cvt(unsafe { libc::n_handle_duplicate(self.raw(), 0, &mut dup) })?;
         Ok(File {
-            handle: unsafe { OwnedHandle::from_raw_handle(dup) },
+            handle: duplicate(self.raw())?,
             pos: AtomicU64::new(self.pos.load(Ordering::Relaxed)),
             writable: self.writable,
             append: self.append,
@@ -646,6 +644,7 @@ fn move_op(old: &Path, new: &Path, op: u64) -> io::Result<()> {
                 name: n_text(&old_name),
                 to: new_parent.as_raw_handle(),
                 to_name: n_text(&new_name),
+                ..Default::default()
             };
             cvt(unsafe {
                 libc::n_handle_call(

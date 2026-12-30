@@ -1,11 +1,10 @@
 //! 一つのハンドルの上のバイトの流れ：標準の入出力、名の無い管、子のプロセスとのチャンネル。
 //!
-//! ハンドルの型（問い `"type"`）で読み書きを分ける（docs/nocturne-native-abi.md §3、§4）：
+//! ハンドルの型（問い `"type"`）で読み書きを分ける：
 //! - ファイル（`"file"`）：位置はこちらが持つ。追記のファイルへは `N_STORE_APPEND` で原子的に末尾へ書く。
-//! - チャンネル（`"channel"`）：一回の送信が `STD_STREAM_BYTES_SCHEMA` の `NFrame` 一つ。受信は
-//!   `n_channel_take` で受け、読み出しバッファに入りきらなかった残りは次の読みに回す。相手が閉じて残りも
-//!   無ければ終わり（0）。添え物のハンドルは閉じる。
-//! - 起動フレームに標準出力・標準エラーのハンドルが無い時は、OS の `"systemlog"` へ `n_log` で書く。
+//! - チャンネル（`"channel"`）：OS のコマンドと同じ、`N_COMMAND_TEXT_SCHEMA` のメッセージ。一回の書き込みが一つのメッセージで、
+//!   標準エラーの文字は旗 `N_COMMAND_TEXT_ERROR` を持つ。読む時は、コマンドが送るほかの形（誤り、表）も文字にする。
+//! - 出力のチャンネルが無いプロセス：標準出力と標準エラーは、OS の `"systemlog"` へ `n_log` で書く。
 
 use crate::io;
 use crate::mem::size_of;
@@ -14,45 +13,22 @@ use crate::ptr;
 use crate::sync::Mutex;
 use crate::sync::atomic::{AtomicU8, Ordering};
 use crate::sys::pal::{
-    align_up_8, c_bytes, cvt, error_code, failed_with, frame_record, handle_type_name, n_text,
-    startup_info, store_append, store_read, store_write, wait_handle,
+    align_up_8, c_bytes, cvt, error, error_code, failed_with, frame_record, frame_slice_bytes,
+    handle_type_name, n_text, startup_info, store_append, store_read, store_write,
 };
 
 /// 一回の送信の大きさの上限。
 const SEND_MAX: usize = 1 << 20;
 
-/// チャンネル上のバイト列フレームのスキーマ。
-const STD_STREAM_BYTES_SCHEMA: libc::n_schema =
-    libc::n_schema { lo: 0x7374645f73747265, hi: 0x616d5f6279746573 };
-
-/// そのフレームの中身の先頭。データは、書いた側のこの構造体のすぐ後ろから `len` バイト。
-#[repr(C)]
-#[derive(Copy, Clone, Default)]
-struct StreamBytesHeader {
-    len: u64,
-}
-
-/// フレームを書いた側の `StreamBytesHeader` の大きさ（頭が `record_bytes` を持たなければ、ここの大きさ）。
-/// `frame` は `n_frame_fits` に合うこと。
-fn stream_header_bytes(frame: *const libc::n_frame) -> usize {
-    unsafe {
-        if (*frame).header_bytes < size_of::<libc::n_frame>() as u64 {
-            size_of::<StreamBytesHeader>()
-        } else {
-            (*frame).record_bytes as usize
-        }
-    }
-}
-
-/// アプリの標準の流れの一つ。
-#[derive(Clone, Copy, Debug)]
+/// プロセスの標準の流れの一つ。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Standard {
     Input,
     Output,
     Log,
 }
 
-/// 起動元が渡さなかった標準の流れの番号（開いたハンドルは正なので -1 は無効、かつ 0 ではない）。
+/// 起動した者が渡さなかった標準の流れのハンドル（開いたハンドルは正なので無効で、0 でもない）。
 pub const ABSENT: RawHandle = -1;
 
 const KIND_UNSEEN: u8 = 0;
@@ -61,15 +37,14 @@ const KIND_CHANNEL: u8 = 2;
 const KIND_MISSING: u8 = 3;
 
 impl Standard {
-    /// その流れのハンドル。渡されなかった流れは [`ABSENT`]。
+    /// その流れのハンドル。渡されなかった流れは [`ABSENT`]。標準出力と標準エラーは、一つのチャンネル。
     pub fn raw(self) -> RawHandle {
         let info = startup_info();
-        let h = match self {
-            Standard::Input => info.stdin,
-            Standard::Output => info.stdout,
-            Standard::Log => info.stderr,
+        let handle = match self {
+            Standard::Input => info.input,
+            Standard::Output | Standard::Log => info.output,
         };
-        h.unwrap_or(ABSENT)
+        if handle > 0 { handle } else { ABSENT }
     }
 }
 
@@ -92,13 +67,24 @@ pub struct Stream {
 struct State {
     /// ファイルの中の位置。
     pos: u64,
-    /// 読む側の場所に入らなかったメッセージの残り。
+    /// 読む流れ：受けたメッセージの、まだ渡していない残り。標準出力と標準エラー：まだ送っていない、文字の途中。
     carry: Vec<u8>,
     carry_at: usize,
+    /// 相手が終わりを知らせた。
+    ended: bool,
+}
+
+/// 受けたメッセージ一つ。
+pub struct Message {
+    pub bytes: Vec<u8>,
+    /// 標準エラーの文字か。
+    pub log: bool,
+    /// 相手のコマンドが終わった。
+    pub end: bool,
 }
 
 impl Stream {
-    /// 標準の流れ（閉じない）。出力と記録のファイルへは末尾に足す。
+    /// 標準の流れ（閉じない）。
     pub const fn stdio(which: Standard) -> Stream {
         Stream::new(Source::Standard(which), false, !matches!(which, Standard::Input))
     }
@@ -109,7 +95,7 @@ impl Stream {
             owned,
             append,
             kind: AtomicU8::new(KIND_UNSEEN),
-            state: Mutex::new(State { pos: 0, carry: Vec::new(), carry_at: 0 }),
+            state: Mutex::new(State { pos: 0, carry: Vec::new(), carry_at: 0, ended: false }),
         }
     }
 
@@ -118,15 +104,11 @@ impl Stream {
         Stream::new(Source::Handle(handle.into_raw_handle()), true, false)
     }
 
-    fn handle(&self) -> RawHandle {
+    pub fn raw(&self) -> RawHandle {
         match self.source {
             Source::Handle(h) => h,
             Source::Standard(which) => which.raw(),
         }
-    }
-
-    pub fn raw(&self) -> RawHandle {
-        self.handle()
     }
 
     fn kind(&self) -> u8 {
@@ -134,16 +116,10 @@ impl Stream {
         if k != KIND_UNSEEN {
             return k;
         }
-        let h = self.handle();
-        let k = if h <= 0 {
-            KIND_MISSING
-        } else {
-            match handle_type_name(h) {
-                Ok(ref ty) if ty.as_slice() == c_bytes(libc::N_TYPE_FILE) => KIND_FILE,
-                Ok(ref ty) if ty.as_slice() == c_bytes(libc::N_TYPE_CHANNEL) => KIND_CHANNEL,
-                Ok(_) => KIND_CHANNEL,
-                Err(_) => KIND_MISSING,
-            }
+        let k = match handle_type_name(self.raw()) {
+            Ok(ty) if ty.as_slice() == c_bytes(libc::N_TYPE_FILE) => KIND_FILE,
+            Ok(_) => KIND_CHANNEL,
+            Err(_) => KIND_MISSING,
         };
         self.kind.store(k, Ordering::Relaxed);
         k
@@ -153,48 +129,41 @@ impl Stream {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// 次のメッセージを丸ごと受ける。待たないなら無い時は `N_ERR_NOT_READY`、閉じて残りも無ければ `Ok(None)`。
-    fn receive_whole(&self, wait: bool) -> io::Result<Option<Vec<u8>>> {
-        let h = self.handle();
-        let mut buf: *mut libc::n_frame = ptr::null_mut();
-        let mut cap: u64 = 0;
-        let r = unsafe { libc::n_channel_take(h, wait, ptr::null_mut(), &mut buf, &mut cap) };
-        if failed_with(r, libc::N_ERR_CLOSED) {
-            if !buf.is_null() {
-                unsafe { libc::n_free(buf.cast()) };
-            }
-            return Ok(None);
-        }
-        if r < 0 {
-            if !buf.is_null() {
-                unsafe { libc::n_free(buf.cast()) };
-            }
-            return Err(crate::sys::pal::error(r));
-        }
-        let bytes = r as u64;
-        let out = if !buf.is_null() && unsafe { libc::n_frame_fits(buf, bytes) } {
-            // SAFETY: n_frame_fits で中身の全部がフレームの中にあることを確かめた。
-            let payload = unsafe {
-                let len = (*buf).payload_bytes as usize;
-                crate::slice::from_raw_parts(libc::n_frame_payload(buf).cast::<u8>(), len)
-            };
-            match frame_record::<StreamBytesHeader>(buf, bytes, STD_STREAM_BYTES_SCHEMA) {
-                Ok(hdr) => {
-                    let data = &payload[stream_header_bytes(buf).min(payload.len())..];
-                    data[..(hdr.len as usize).min(data.len())].to_vec()
-                }
-                Err(_) => payload.to_vec(),
-            }
-        } else {
-            Vec::new()
+    /// 次のメッセージを受ける。待たないなら、無い時は `N_ERR_NOT_READY`。相手が閉じて残りも無ければ `None`。
+    pub fn receive(&self, wait: bool) -> io::Result<Option<Message>> {
+        let mut frame: *mut libc::n_frame = ptr::null_mut();
+        let mut capacity: u64 = 0;
+        let r = unsafe {
+            libc::n_channel_take(self.raw(), wait, ptr::null_mut(), &mut frame, &mut capacity)
         };
-        if !buf.is_null() {
+        let message = if r >= 0 { Ok(Some(read_message(frame, r as u64))) } else { Err(error(r)) };
+        if !frame.is_null() {
             unsafe {
-                libc::n_frame_close(buf, bytes);
-                libc::n_free(buf.cast());
+                if r >= 0 {
+                    libc::n_frame_close(frame, r as u64);
+                }
+                libc::n_free(frame.cast());
             }
         }
-        Ok(Some(out))
+        if failed_with(r, libc::N_ERR_CLOSED) { Ok(None) } else { message }
+    }
+
+    /// 読む流れの次の部分を `st.carry` に置く。終わりなら false。
+    fn fill(&self, st: &mut State, wait: bool) -> io::Result<bool> {
+        while st.carry_at == st.carry.len() {
+            if st.ended {
+                return Ok(false);
+            }
+            match self.receive(wait)? {
+                Some(message) => {
+                    st.carry = message.bytes;
+                    st.carry_at = 0;
+                    st.ended = message.end;
+                }
+                None => st.ended = true,
+            }
+        }
+        Ok(true)
     }
 
     pub fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
@@ -204,30 +173,19 @@ impl Stream {
         let mut st = self.lock();
         match self.kind() {
             KIND_FILE => {
-                let n = store_read(self.handle(), st.pos, buf)?;
+                let n = store_read(self.raw(), st.pos, buf)?;
                 st.pos += n as u64;
                 Ok(n)
             }
             KIND_MISSING => Ok(0),
             _ => {
-                if st.carry_at < st.carry.len() {
-                    return Ok(take_carry(&mut st, buf));
+                if !self.fill(&mut st, true)? {
+                    return Ok(0);
                 }
-                loop {
-                    let Some(msg) = self.receive_whole(true)? else {
-                        return Ok(0);
-                    };
-                    if msg.is_empty() {
-                        continue;
-                    }
-                    if msg.len() <= buf.len() {
-                        buf[..msg.len()].copy_from_slice(&msg);
-                        return Ok(msg.len());
-                    }
-                    st.carry = msg;
-                    st.carry_at = 0;
-                    return Ok(take_carry(&mut st, buf));
-                }
+                let n = buf.len().min(st.carry.len() - st.carry_at);
+                buf[..n].copy_from_slice(&st.carry[st.carry_at..st.carry_at + n]);
+                st.carry_at += n;
+                Ok(n)
             }
         }
     }
@@ -235,40 +193,34 @@ impl Stream {
     /// 終わりまで読む。
     pub fn read_to_end(&self, buf: &mut Vec<u8>) -> io::Result<usize> {
         let start = buf.len();
-        match self.kind() {
-            KIND_FILE | KIND_MISSING => {
-                let mut chunk = [0u8; 8192];
-                loop {
-                    let n = self.read(&mut chunk)?;
-                    if n == 0 {
-                        return Ok(buf.len() - start);
-                    }
-                    buf.extend_from_slice(&chunk[..n]);
-                }
-            }
-            _ => {
-                let mut st = self.lock();
+        if self.kind() == KIND_CHANNEL {
+            let mut st = self.lock();
+            while self.fill(&mut st, true)? {
                 buf.extend_from_slice(&st.carry[st.carry_at..]);
-                st.carry.clear();
-                st.carry_at = 0;
-                while let Some(message) = self.receive_whole(true)? {
-                    buf.extend_from_slice(&message);
-                }
-                Ok(buf.len() - start)
+                st.carry_at = st.carry.len();
             }
+            return Ok(buf.len() - start);
+        }
+        let mut chunk = [0u8; 8192];
+        loop {
+            let n = self.read(&mut chunk)?;
+            if n == 0 {
+                return Ok(buf.len() - start);
+            }
+            buf.extend_from_slice(&chunk[..n]);
         }
     }
 
-    /// 今届いているメッセージを全部 `buf` に足し、待たずに戻る。相手が閉じて残りも無ければ false。
+    /// 今届いているメッセージを全部 `buf` に足し、待たずに戻る。終わりなら false。
     pub fn read_available(&self, buf: &mut Vec<u8>) -> io::Result<bool> {
         let mut st = self.lock();
-        buf.extend_from_slice(&st.carry[st.carry_at..]);
-        st.carry.clear();
-        st.carry_at = 0;
         loop {
-            match self.receive_whole(false) {
-                Ok(Some(message)) => buf.extend_from_slice(&message),
-                Ok(None) => return Ok(false),
+            match self.fill(&mut st, false) {
+                Ok(true) => {
+                    buf.extend_from_slice(&st.carry[st.carry_at..]);
+                    st.carry_at = st.carry.len();
+                }
+                Ok(false) => return Ok(false),
                 Err(e) if e.raw_os_error() == Some(libc::N_ERR_NOT_READY as i32) => return Ok(true),
                 Err(e) => return Err(e),
             }
@@ -279,157 +231,153 @@ impl Stream {
         if buf.is_empty() {
             return Ok(0);
         }
-        match self.kind() {
-            KIND_FILE => {
-                let mut st = self.lock();
-                if self.append {
-                    let written_at = store_append(self.handle(), buf)?;
-                    st.pos = written_at + buf.len() as u64;
-                    Ok(buf.len())
-                } else {
-                    let n = store_write(self.handle(), st.pos, buf)?;
-                    st.pos += n as u64;
-                    Ok(n)
-                }
+        let mut st = self.lock();
+        match (self.kind(), &self.source) {
+            (KIND_FILE, _) if self.append => {
+                st.pos = store_append(self.raw(), buf)? + buf.len() as u64;
+                Ok(buf.len())
             }
-            KIND_MISSING => match self.source {
-                Source::Standard(which @ (Standard::Output | Standard::Log)) => {
-                    if let Some(ch) = startup_info().command_out {
-                        let piece = &buf[..buf.len().min(SEND_MAX)];
-                        #[repr(C)]
-                        struct CommandText {
-                            flags: u64,
-                            text: libc::n_frame_slice,
-                        }
-                        let head_len = size_of::<libc::n_frame>();
-                        let fixed_len = size_of::<CommandText>();
-                        let payload_len = align_up_8(fixed_len + piece.len());
-                        let total_len = head_len + payload_len;
-                        let mut words = vec![0u64; total_len / size_of::<u64>()];
-                        let raw = words.as_mut_ptr().cast::<u8>();
-                        let flags = crate::sys::pal::N_COMMAND_TEXT_NO_NEWLINE
-                            | if matches!(which, Standard::Log) {
-                                crate::sys::pal::N_COMMAND_TEXT_ERROR
-                            } else {
-                                0
-                            };
-                        unsafe {
-                            ptr::write(
-                                raw.cast::<libc::n_frame>(),
-                                libc::n_frame_head(
-                                    crate::sys::pal::N_COMMAND_TEXT_SCHEMA,
-                                    fixed_len as u64,
-                                    payload_len as u64,
-                                    0,
-                                ),
-                            );
-                            ptr::write(
-                                raw.add(head_len).cast::<CommandText>(),
-                                CommandText {
-                                    flags,
-                                    text: libc::n_frame_slice {
-                                        at: (head_len + fixed_len) as u64,
-                                        count: piece.len() as u64,
-                                    },
-                                },
-                            );
-                            ptr::copy_nonoverlapping(
-                                piece.as_ptr(),
-                                raw.add(head_len + fixed_len),
-                                piece.len(),
-                            );
-                        }
-                        loop {
-                            let r = unsafe {
-                                libc::n_channel_send(ch, raw.cast::<libc::n_frame>(), total_len as u64)
-                            };
-                            if failed_with(r, libc::N_ERR_NO_MEMORY) {
-                                wait_handle(
-                                    ch,
-                                    libc::N_CHANNEL_SENDABLE | libc::N_EVENT_CLOSED,
-                                    libc::N_CLOCK_NEVER,
-                                )?;
-                                continue;
-                            }
-                            cvt(r)?;
-                            return Ok(piece.len());
-                        }
-                    }
-                    // 標準出力・エラーにハンドルが無い時は OS の systemlog へ書く。
-                    let _ = unsafe { libc::n_log(n_text(buf)) };
-                    Ok(buf.len())
-                }
-                _ => Err(error_code(libc::N_ERR_NO_HANDLE)),
-            },
-            _ => {
+            (KIND_FILE, _) => {
+                let n = store_write(self.raw(), st.pos, buf)?;
+                st.pos += n as u64;
+                Ok(n)
+            }
+            (_, Source::Standard(Standard::Input)) => Err(error_code(libc::N_ERR_DENIED)),
+            (KIND_MISSING, Source::Handle(_)) => Err(error_code(libc::N_ERR_NO_HANDLE)),
+            (_, Source::Handle(handle)) => {
                 let piece = &buf[..buf.len().min(SEND_MAX)];
-                let head_len = size_of::<libc::n_frame>();
-                let hdr_len = size_of::<StreamBytesHeader>();
-                let payload_len = align_up_8(hdr_len + piece.len());
-                let total_len = head_len + payload_len;
-                let mut words = vec![0u64; total_len / size_of::<u64>()];
-                let raw = words.as_mut_ptr().cast::<u8>();
-                unsafe {
-                    ptr::write(
-                        raw.cast::<libc::n_frame>(),
-                        libc::n_frame_head(STD_STREAM_BYTES_SCHEMA, hdr_len as u64, payload_len as u64, 0),
-                    );
-                    ptr::write(
-                        raw.add(head_len).cast::<StreamBytesHeader>(),
-                        StreamBytesHeader { len: piece.len() as u64 },
-                    );
-                    ptr::copy_nonoverlapping(piece.as_ptr(), raw.add(head_len + hdr_len), piece.len());
-                }
-                let h = self.handle();
-                loop {
-                    let r = unsafe { libc::n_channel_send(h, raw.cast::<libc::n_frame>(), total_len as u64) };
-                    if failed_with(r, libc::N_ERR_NO_MEMORY) {
-                        wait_handle(
-                            h,
-                            libc::N_CHANNEL_SENDABLE | libc::N_EVENT_CLOSED,
-                            libc::N_CLOCK_NEVER,
-                        )?;
-                        continue;
-                    }
-                    cvt(r)?;
-                    return Ok(piece.len());
-                }
+                send_text(*handle, 0, piece)?;
+                Ok(piece.len())
+            }
+            // 一つのメッセージは、文字の途中で切れない。
+            (_, Source::Standard(which)) => {
+                let piece = &buf[..buf.len().min(SEND_MAX)];
+                st.carry.extend_from_slice(piece);
+                let whole = whole_characters(&st.carry);
+                self.send_standard(*which, &st.carry[..whole])?;
+                st.carry.drain(..whole);
+                Ok(piece.len())
             }
         }
     }
-}
 
-fn take_carry(st: &mut State, buf: &mut [u8]) -> usize {
-    let n = buf.len().min(st.carry.len() - st.carry_at);
-    buf[..n].copy_from_slice(&st.carry[st.carry_at..st.carry_at + n]);
-    st.carry_at += n;
-    if st.carry_at == st.carry.len() {
-        st.carry.clear();
-        st.carry_at = 0;
+    /// まだ送っていない、文字の途中も送る。
+    pub fn flush(&self) -> io::Result<()> {
+        if let Source::Standard(which @ (Standard::Output | Standard::Log)) = self.source {
+            let rest = crate::mem::take(&mut self.lock().carry);
+            self.send_standard(which, &rest)?;
+        }
+        Ok(())
     }
-    n
-}
 
-impl Stream {
+    fn send_standard(&self, which: Standard, bytes: &[u8]) -> io::Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        if self.kind() == KIND_MISSING {
+            return cvt(unsafe { libc::n_log(n_text(bytes)) }).map(|_| ());
+        }
+        let flags = if which == Standard::Log { libc::N_COMMAND_TEXT_ERROR } else { 0 };
+        send_text(self.raw(), flags, bytes)
+    }
+
     pub fn as_handle(&self) -> BorrowedHandle<'_> {
-        // SAFETY: 持つハンドルは self の間、標準の入出力はプロセスの寿命の間ある（ABSENT = -1 は 0 でない）。
-        unsafe { BorrowedHandle::borrow_raw(self.handle()) }
+        // SAFETY: 持つハンドルは self の間、標準の入出力はプロセスの寿命の間ある（ABSENT は 0 でない）。
+        unsafe { BorrowedHandle::borrow_raw(self.raw()) }
     }
+}
+
+/// `bytes` の終わりで切れている文字の、手前までの長さ。
+fn whole_characters(bytes: &[u8]) -> usize {
+    for back in 1..=bytes.len().min(3) {
+        let at = bytes.len() - back;
+        let need = match bytes[at] {
+            0x80..=0xBF => continue,
+            0xC2..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF4 => 4,
+            _ => 1,
+        };
+        return if need > back { at } else { bytes.len() };
+    }
+    bytes.len()
+}
+
+/// チャンネルへ、改行を足さない文字のメッセージを送る。相手が受けられるようになるまで待つ。
+fn send_text(channel: RawHandle, flags: u64, bytes: &[u8]) -> io::Result<()> {
+    let head = size_of::<libc::n_frame>();
+    let fixed = size_of::<libc::n_command_text>();
+    let payload = align_up_8(fixed + bytes.len());
+    let mut words = vec![0u64; (head + payload) / size_of::<u64>()];
+    let frame = words.as_mut_ptr().cast::<u8>();
+    // SAFETY: words は head + payload byte で、8 byte の境から始まる。
+    unsafe {
+        frame.cast::<libc::n_frame>().write(libc::n_frame_head(
+            libc::N_COMMAND_TEXT_SCHEMA,
+            fixed as u64,
+            payload as u64,
+            0,
+        ));
+        frame.add(head).cast::<libc::n_command_text>().write(libc::n_command_text {
+            flags: flags | libc::N_COMMAND_TEXT_NO_NEWLINE,
+            text: libc::n_frame_slice { at: (head + fixed) as u64, count: bytes.len() as u64 },
+        });
+        ptr::copy_nonoverlapping(bytes.as_ptr(), frame.add(head + fixed), bytes.len());
+    }
+    let total = (head + payload) as u64;
+    cvt(unsafe { libc::n_channel_send_wait(channel, frame.cast(), total, libc::N_CLOCK_NEVER) })
+        .map(|_| ())
+}
+
+/// 受けたメッセージを文字にする。知らない形のメッセージは、空の文字。
+fn read_message(frame: *const libc::n_frame, bytes: u64) -> Message {
+    let mut out = Message { bytes: Vec::new(), log: false, end: false };
+    if !unsafe { libc::n_frame_fits(frame, bytes) } {
+        return out;
+    }
+    let text_of = |slice| frame_slice_bytes(frame, slice).unwrap_or_default();
+    if let Ok(text) = frame_record::<libc::n_command_text>(frame, bytes, libc::N_COMMAND_TEXT_SCHEMA)
+    {
+        out.bytes = text_of(text.text);
+        out.log = text.flags & libc::N_COMMAND_TEXT_ERROR != 0;
+        if text.flags & libc::N_COMMAND_TEXT_NO_NEWLINE == 0 {
+            out.bytes.push(b'\n');
+        }
+    } else if let Ok(error) =
+        frame_record::<libc::n_command_error>(frame, bytes, libc::N_COMMAND_ERROR_SCHEMA)
+    {
+        out.bytes = text_of(error.message);
+        out.bytes.push(b'\n');
+        out.log = true;
+    } else if let Ok(table) =
+        frame_record::<libc::n_command_table>(frame, bytes, libc::N_COMMAND_TABLE_SCHEMA)
+    {
+        let columns = table.columns.count;
+        for index in 0..table.cells.count {
+            let mut cell = libc::n_command_cell::default();
+            let bytes = size_of::<libc::n_command_cell>() as u64;
+            if !unsafe { libc::n_frame_item(frame, table.cells, index, (&raw mut cell).cast(), bytes) } {
+                break;
+            }
+            out.bytes.extend_from_slice(&text_of(cell.text));
+            out.bytes.push(if (index + 1).is_multiple_of(columns.max(1)) { b'\n' } else { b'\t' });
+        }
+    } else {
+        out.end = unsafe { libc::n_frame_is(frame, libc::N_COMMAND_DONE_SCHEMA) };
+    }
+    out
 }
 
 impl Drop for Stream {
     fn drop(&mut self) {
         if self.owned {
-            let h = self.handle();
-            if h > 0 {
-                unsafe { libc::n_handle_close(h) };
-            }
+            unsafe { libc::n_handle_close(self.raw()) };
         }
     }
 }
 
 impl crate::fmt::Debug for Stream {
     fn fmt(&self, f: &mut crate::fmt::Formatter<'_>) -> crate::fmt::Result {
-        f.debug_struct("Stream").field("handle", &self.handle()).finish()
+        f.debug_struct("Stream").field("handle", &self.raw()).finish()
     }
 }

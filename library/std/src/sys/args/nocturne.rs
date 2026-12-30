@@ -1,4 +1,4 @@
-//! Nocturne の引数：起動フレーム（`STD_LAUNCH_SCHEMA`・`N_PROGRAM_ACTION_SCHEMA`・`N_PROGRAM_OPEN_SCHEMA`）から読む。
+//! Nocturne の引数：起動のフレーム（`N_COMMAND_START_SCHEMA`・`N_PROGRAM_ACTION_SCHEMA`・`N_PROGRAM_OPEN_SCHEMA`）から読む。
 
 pub use super::common::Args;
 use crate::ffi::OsString;

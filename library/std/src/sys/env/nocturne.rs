@@ -1,7 +1,7 @@
 //! Nocturne の環境変数。
 //!
-//! 起動フレーム（`STD_LAUNCH_SCHEMA`）から渡された `"名前=値"` の列を初回アクセス時に表へ読み込み、
-//! `set_var`・`remove_var` はその表を変える。std が起こす子（`Command`）はこの表を起動フレームで受ける。
+//! OS に環境変数は無い。Rust のプロセスが Rust のプロセスを起こす時だけ、`"名前=値"` の列を渡す（`sys::pal` の `Extra`）。初めて
+//! 使う時に表へ読み込み、`set_var`・`remove_var` はその表を変える。std が起こす子（`Command`）はこの表を受ける。
 
 pub use super::common::Env;
 use crate::ffi::{OsStr, OsString};

@@ -41,6 +41,12 @@ impl CommandExt for process::Command {
     }
 }
 
+/// このプロセスを起こした者が、番号 `number` で渡したハンドル（`CommandExt::pass_handle`）。プロセスの終わりまで開いている。
+#[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
+pub fn passed_handle(number: u32) -> Option<RawHandle> {
+    crate::sys::passed_handle(number)
+}
+
 /// プロセスの終わり方（問い `"end"` が返す `struct n_process_end`、docs/nocturne-native-abi.md §5）。
 /// 終わりの原因は一つで、最初に決まったものが残る。
 #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]

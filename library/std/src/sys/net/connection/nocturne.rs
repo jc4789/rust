@@ -20,7 +20,7 @@ use crate::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use crate::sync::{Arc, Mutex};
 use super::each_addr;
 use crate::sys::pal::{
-    align_up_8, create_cq, cvt, error, error_code, failed_with, frame_record, n_text, unsupported,
+    align_up_8, create_cq, cvt, duplicate, error, error_code, failed_with, frame_record, n_text, unsupported,
 };
 use crate::time::Duration;
 
@@ -529,12 +529,8 @@ impl Connection {
         let id = match Arc::try_unwrap(this) {
             Ok(alone) => ManuallyDrop::new(alone).id,
             Err(shared) => {
-                let mut dup: libc::n_handle = 0;
-                let r = unsafe { libc::n_handle_duplicate(shared.id, 0, &mut dup) };
-                if r < 0 {
-                    panic!("the connection's handle cannot be duplicated: {}", error(r));
-                }
-                dup
+                return duplicate(shared.id)
+                    .unwrap_or_else(|e| panic!("the connection's handle cannot be duplicated: {e}"));
             }
         };
         unsafe { OwnedHandle::from_raw_handle(id) }

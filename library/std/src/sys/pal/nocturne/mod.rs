@@ -15,7 +15,7 @@ use crate::mem::size_of;
 use crate::os::nocturne::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use crate::path::{Path, PathBuf};
 use crate::ptr;
-use crate::sync::{Mutex, OnceLock};
+use crate::sync::{Arc, Mutex, OnceLock};
 use crate::time::Duration;
 
 pub mod stream;
@@ -28,9 +28,7 @@ pub unsafe fn init(_argc: isize, _argv: *const *const u8, _sigpipe: u8) {
 
 // SAFETY: must be called only once during runtime cleanup.
 // NOTE: this is not guaranteed to run, for example when the program aborts.
-pub unsafe fn cleanup() {
-    send_command_done(0);
-}
+pub unsafe fn cleanup() {}
 
 pub fn unsupported<T>() -> io::Result<T> {
     Err(unsupported_err())
@@ -185,15 +183,33 @@ pub fn frame_slice_bytes(frame: *const libc::n_frame, slice: libc::n_frame_slice
 
 /// ハンドルの型の名前（問い `"type"`）。
 pub fn handle_type_name(handle: libc::n_handle) -> io::Result<Vec<u8>> {
+    let (answer, ty) = handle_type(handle)?;
+    frame_slice_bytes(answer.frame(), ty.name)
+}
+
+/// ハンドルの権利：型の権利と、共通の権利（`N_ACCESS_*`）。
+pub fn handle_access(handle: libc::n_handle) -> io::Result<u64> {
+    Ok(handle_type(handle)?.1.access)
+}
+
+fn handle_type(handle: libc::n_handle) -> io::Result<(Answer, libc::n_type_answer)> {
     if handle <= 0 {
         return Err(error_code(libc::N_ERR_NO_HANDLE));
     }
-    let (answer, ty) = query_frame::<libc::n_type_answer>(
-        handle,
-        c_bytes(libc::N_QUERY_TYPE),
-        libc::N_TYPE_SCHEMA,
-    )?;
-    frame_slice_bytes(answer.frame(), ty.name)
+    query_frame(handle, c_bytes(libc::N_QUERY_TYPE), libc::N_TYPE_SCHEMA)
+}
+
+/// 同じオブジェクトを指す、同じ権利のハンドル。
+pub fn duplicate(handle: libc::n_handle) -> io::Result<OwnedHandle> {
+    duplicate_with(handle, handle_access(handle)?)
+}
+
+/// 同じオブジェクトを指す、権利が `access` のハンドル。
+pub fn duplicate_with(handle: libc::n_handle, access: u64) -> io::Result<OwnedHandle> {
+    let mut out: libc::n_handle = 0;
+    cvt(unsafe { libc::n_handle_duplicate(handle, access, &mut out) })?;
+    // SAFETY: n_handle_duplicate が開いたハンドルで、ほかに持ち主は無い。
+    Ok(unsafe { OwnedHandle::from_raw_handle(out) })
 }
 
 /// ストアのノード・ファイルの表示パス（問い `"path"`）。
@@ -215,18 +231,6 @@ pub fn create_cq() -> io::Result<OwnedHandle> {
     cvt(unsafe { libc::n_cq_create(startup().job, 0, &mut cq) })?;
     // SAFETY: n_cq_create が開いたハンドル。
     Ok(unsafe { OwnedHandle::from_raw_handle(cq) })
-}
-
-/// `handle` に `events` のどれかが起きるか `until` まで待つ。
-pub fn wait_handle(handle: libc::n_handle, events: u64, until: u64) -> io::Result<libc::n_completion> {
-    let cq = create_cq()?;
-    cvt(unsafe { libc::n_handle_watch(handle, events, cq.as_raw_handle(), 0) })?;
-    let mut comp = libc::n_completion::default();
-    let got = cvt(unsafe { libc::n_cq_wait(cq.as_raw_handle(), &mut comp, 1, 1, until) })?;
-    if got == 0 {
-        return Err(error_code(libc::N_ERR_TIMEOUT));
-    }
-    Ok(comp)
 }
 
 /// 型の操作 `op` を引数の構造体 `args` で行い、終わるまで待つ。`(操作の答え, info)` を返す。
@@ -260,104 +264,52 @@ pub fn path_from_bytes(bytes: Vec<u8>) -> PathBuf {
     PathBuf::from(unsafe { OsString::from_encoded_bytes_unchecked(bytes) })
 }
 
-// ==== 起動フレーム（`Command::spawn` で起動された子プロセスと共有するスキーマ） ====
+// ==== 起動のフレーム ====
 
-/// std の `Command::spawn` が子プロセスへ渡す起動 NFrame のスキーマ。
-pub const STD_LAUNCH_SCHEMA: libc::n_schema =
-    libc::n_schema { lo: 0x7374645f6c61756e, hi: 0x63685f76315f6e6f };
-
-/// `STD_LAUNCH_SCHEMA` の固定本体。
-#[repr(C)]
-#[derive(Copy, Clone, Default)]
-pub struct StdLaunchPayload {
-    /// NUL 区切りの引数バイト列。
-    pub args: libc::n_frame_slice,
-    /// NUL 区切りの `"名前=値"` 環境変数バイト列。
-    pub env: libc::n_frame_slice,
-    /// 初期作業ディレクトリーの完全パス（UTF-8）。空なら `program` のパス。
-    pub cwd: libc::n_frame_slice,
-    /// 1-based の添付ハンドル番号（0 は無し）。
-    pub stdin_idx: u64,
-    pub stdout_idx: u64,
-    pub stderr_idx: u64,
-    /// `[u64; 2]` の並び：`(子の番号, 1-based 添付ハンドル番号)`。
-    pub passed: libc::n_frame_slice,
-}
-
-/// `user/runtime/include/nocturne/core/command.h` の起動・出力・完了スキーマ。
-pub const N_COMMAND_START_SCHEMA: libc::n_schema =
-    libc::n_schema { lo: 0x5a7e_3c91_d42b_8103, hi: 0x9c41_f20e_67a8_3d51 };
-pub const N_COMMAND_TEXT_SCHEMA: libc::n_schema =
-    libc::n_schema { lo: 0x6b8f_4da2_e53c_9214, hi: 0xad52_031f_78b9_4e62 };
-pub const N_COMMAND_DONE_SCHEMA: libc::n_schema =
-    libc::n_schema { lo: 0xd2f6_b419_5ca3_098b, hi: 0x14c9_7a86_ef20_b5d9 };
-
-pub const N_COMMAND_TEXT_ERROR: u64 = 1 << 0;
-pub const N_COMMAND_TEXT_NO_NEWLINE: u64 = 1 << 4;
-
-const N_COMMAND_ARG_NUMBER: u64 = 2;
-const N_COMMAND_ARG_FLAG: u64 = 5;
-
-#[repr(C)]
-#[derive(Copy, Clone)]
-struct CommandArg {
-    kind: u64,
-    name: libc::n_frame_slice,
-    text: libc::n_frame_slice,
-    number: i64,
-    handle: u64,
-    flags: u64,
-}
-
-#[repr(C)]
-#[derive(Copy, Clone, Default)]
-struct CommandStart {
-    flags: u64,
-    args: libc::n_frame_slice,
-    cwd: u64,
-    cwd_path: libc::n_frame_slice,
-    out: u64,
-    r#in: u64,
-    ctrl: u64,
-    volume: u64,
-}
-
-#[repr(C)]
-#[derive(Copy, Clone)]
-struct CommandDone {
-    status: i64,
-}
-
+/// このプロセスが起動の時に受けた物。ハンドルは 0 なら「無い」。
 pub struct StartupInfo {
+    /// 引数。先頭は、このプログラムのファイル。
     pub args: Vec<Vec<u8>>,
+    /// 環境変数。起こしたのが Rust のプロセスの時だけある（`Extra`）。
     pub env: Vec<(Vec<u8>, Vec<u8>)>,
-    pub initial_cwd: Option<Vec<u8>>,
-    pub stdin: Option<libc::n_handle>,
-    pub stdout: Option<libc::n_handle>,
-    pub stderr: Option<libc::n_handle>,
-    pub command_out: Option<libc::n_handle>,
+    /// 作業ディレクトリーのパスとノード。
+    pub cwd: Option<(Vec<u8>, libc::n_handle)>,
+    /// コマンドの入力のチャンネル。
+    pub input: libc::n_handle,
+    /// コマンドの出力のチャンネル：標準出力と標準エラーの両方。
+    pub output: libc::n_handle,
+    /// ボリュームの根。
+    pub volume: libc::n_handle,
+    /// `CommandExt::pass_handle` で渡された `(番号, ハンドル)`。
+    pub passed: Vec<(u32, libc::n_handle)>,
 }
 
-/// `N_COMMAND_START_SCHEMA` 起動時の出力チャンネルへ終了コード `N_COMMAND_DONE_SCHEMA` を送る。
-pub fn send_command_done(code: i64) {
-    let Some(ch) = startup_info().command_out else { return };
-    #[repr(C)]
-    struct DoneFrame {
-        head: libc::n_frame,
-        body: CommandDone,
+/// Rust のプロセスが起こす時に、コマンドの起動のフレーム（`N_COMMAND_START_SCHEMA`）の中身の最後に置く続き：環境変数と、番号で
+/// 渡すハンドル。フレームのどのフィールドも指さない部分なので、Rust でないプログラムは読まない。
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct Extra {
+    /// 0 の byte で終わる `名前=値` の並び。
+    pub environment: libc::n_frame_slice,
+    /// `[u64; 2]` の並び：`(番号, 1 から数えた添付の番号)`。
+    pub passed: libc::n_frame_slice,
+    pub mark: [u64; 2],
+}
+
+pub const EXTRA_MARK: [u64; 2] = [0x7374_645f_6c61_756e, 0x6368_5f76_325f_6e6f];
+
+/// `frame`（`n_frame_fits` に合うこと）の中身の最後の `Extra`。
+fn frame_extra(frame: *const libc::n_frame) -> Option<Extra> {
+    let payload = unsafe { (*frame).payload_bytes } as usize;
+    if payload < size_of::<libc::n_command_start>() + size_of::<Extra>() {
+        return None;
     }
-    let frame = DoneFrame {
-        head: unsafe {
-            libc::n_frame_head(
-                N_COMMAND_DONE_SCHEMA,
-                size_of::<CommandDone>() as u64,
-                size_of::<CommandDone>() as u64,
-                0,
-            )
-        },
-        body: CommandDone { status: code },
+    // SAFETY: 中身の payload byte の全部がフレームの中にあり、その最後の size_of::<Extra>() を読む。
+    let extra = unsafe {
+        let last = libc::n_frame_payload(frame).cast::<u8>().add(payload - size_of::<Extra>());
+        last.cast::<Extra>().read_unaligned()
     };
-    let _ = unsafe { libc::n_channel_send(ch, &raw const frame.head, size_of::<DoneFrame>() as u64) };
+    (extra.mark == EXTRA_MARK).then_some(extra)
 }
 
 fn split_nul_items(data: &[u8]) -> Vec<Vec<u8>> {
@@ -384,151 +336,113 @@ fn parse_env_items(data: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
     out
 }
 
-fn attached_handle(start: &libc::n_startup_frame, one_based: u64) -> Option<libc::n_handle> {
-    if one_based == 0 || start.handles.is_null() {
-        return None;
+/// 起動のフレームに添付されたハンドルの全部。
+pub fn attached_handles() -> &'static [libc::n_handle] {
+    let start = startup();
+    if start.handles.is_null() {
+        return &[];
     }
-    let idx = (one_based - 1) as usize;
-    if idx >= start.handle_count as usize {
-        return None;
+    // SAFETY: core.NLIB は handle_count 件の並びを、プロセスの終わりまで変えずに置く。
+    unsafe { crate::slice::from_raw_parts(start.handles, start.handle_count as usize) }
+}
+
+/// 1 から数えた番号 `number` の添付のハンドル。0 と、範囲の外は 0。
+fn attached(number: u64) -> libc::n_handle {
+    let index = (number as usize).wrapping_sub(1);
+    attached_handles().get(index).copied().unwrap_or(0)
+}
+
+/// コマンドの型付きの引数を、文字の引数に並べる。ファイルとノードは、表示のパス。
+fn command_args(frame: *const libc::n_frame, list: libc::n_frame_slice, args: &mut Vec<Vec<u8>>) {
+    let items = unsafe {
+        libc::n_frame_array(frame, list, size_of::<libc::n_command_arg>() as u64)
+    };
+    if items.is_null() {
+        return;
     }
-    // SAFETY: idx < start.handle_count を確認済み。
-    let h = unsafe { *start.handles.add(idx) };
-    if h > 0 { Some(h) } else { None }
+    // SAFETY: n_frame_array は、count 件がフレームの中にあることを確かめる。
+    let items = unsafe {
+        crate::slice::from_raw_parts(items.cast::<libc::n_command_arg>(), list.count as usize)
+    };
+    for item in items {
+        let name = frame_slice_bytes(frame, item.name).unwrap_or_default();
+        let text = frame_slice_bytes(frame, item.text).unwrap_or_default();
+        if !name.is_empty() {
+            args.push(name);
+        }
+        if !text.is_empty() || item.kind == libc::N_COMMAND_ARG_TEXT {
+            args.push(text);
+        } else if item.kind == libc::N_COMMAND_ARG_NUMBER {
+            args.push(crate::format!("{}", item.number).into_bytes());
+        } else if let Ok(path) = handle_path(attached(item.handle)) {
+            args.push(path);
+        }
+    }
 }
 
 fn parse_startup_info() -> StartupInfo {
     let start = startup();
-    let exe = handle_path(start.program).unwrap_or_default();
     let mut info = StartupInfo {
-        args: Vec::new(),
+        args: vec![program_file_path().unwrap_or_default()],
         env: Vec::new(),
-        initial_cwd: None,
-        stdin: None,
-        stdout: None,
-        stderr: None,
-        command_out: None,
+        cwd: None,
+        input: 0,
+        output: 0,
+        volume: 0,
+        passed: Vec::new(),
     };
-
-    if !start.frame.is_null() {
-        let frame = start.frame;
-        let bytes = start.frame_bytes;
-        if let Ok(p) = frame_record::<StdLaunchPayload>(frame, bytes, STD_LAUNCH_SCHEMA) {
-            if let Ok(raw_args) = frame_slice_bytes(frame, p.args) {
-                info.args = split_nul_items(&raw_args);
-            }
-            if let Ok(raw_env) = frame_slice_bytes(frame, p.env) {
-                info.env = parse_env_items(&raw_env);
-            }
-            if let Ok(cwd) = frame_slice_bytes(frame, p.cwd) {
-                if !cwd.is_empty() {
-                    info.initial_cwd = Some(cwd);
-                }
-            }
-            info.stdin = attached_handle(start, p.stdin_idx);
-            info.stdout = attached_handle(start, p.stdout_idx);
-            info.stderr = attached_handle(start, p.stderr_idx);
-        } else if let Ok(cs) = frame_record::<CommandStart>(frame, bytes, N_COMMAND_START_SCHEMA) {
-            if !exe.is_empty() {
-                info.args.push(exe.clone());
-            }
-            if let Ok(cwd) = frame_slice_bytes(frame, cs.cwd_path) {
-                if !cwd.is_empty() {
-                    info.initial_cwd = Some(cwd);
-                }
-            }
-            if info.initial_cwd.is_none() {
-                if let Some(h) = attached_handle(start, cs.cwd) {
-                    if let Ok(p) = handle_path(h) {
-                        if !p.is_empty() {
-                            info.initial_cwd = Some(p);
-                        }
-                    }
-                }
-            }
-            info.command_out = attached_handle(start, cs.out);
-            let arr = unsafe {
-                libc::n_frame_array(frame, cs.args, size_of::<CommandArg>() as u64)
+    let (frame, bytes) = (start.frame, start.frame_bytes);
+    if frame.is_null() || !unsafe { libc::n_frame_fits(frame, bytes) } {
+        return info;
+    }
+    if let Ok(command) =
+        frame_record::<libc::n_command_start>(frame, bytes, libc::N_COMMAND_START_SCHEMA)
+    {
+        command_args(frame, command.args, &mut info.args);
+        let folder = attached(command.cwd);
+        let path = frame_slice_bytes(frame, command.cwd_path).unwrap_or_default();
+        let path = if path.is_empty() { handle_path(folder).unwrap_or_default() } else { path };
+        info.cwd = (!path.is_empty()).then_some((path, folder));
+        info.input = attached(command.in_);
+        info.output = attached(command.out);
+        info.volume = attached(command.volume);
+        if let Some(extra) = frame_extra(frame) {
+            info.env = parse_env_items(&frame_slice_bytes(frame, extra.environment).unwrap_or_default());
+            let pairs = unsafe {
+                libc::n_frame_array(frame, extra.passed, size_of::<[u64; 2]>() as u64)
             };
-            if !arr.is_null() && cs.args.count > 0 {
-                let items = unsafe {
-                    crate::slice::from_raw_parts(arr.cast::<CommandArg>(), cs.args.count as usize)
+            if !pairs.is_null() {
+                // SAFETY: n_frame_array は、count 件がフレームの中にあることを確かめる。
+                let pairs = unsafe {
+                    crate::slice::from_raw_parts(pairs.cast::<[u64; 2]>(), extra.passed.count as usize)
                 };
-                for item in items {
-                    if item.kind == N_COMMAND_ARG_FLAG {
-                        if let Ok(name) = frame_slice_bytes(frame, item.name) {
-                            if !name.is_empty() {
-                                info.args.push(name);
-                            }
-                        }
-                        if let Ok(val) = frame_slice_bytes(frame, item.text) {
-                            if !val.is_empty() {
-                                info.args.push(val);
-                            }
-                        }
-                    } else if item.kind == N_COMMAND_ARG_NUMBER {
-                        info.args.push(crate::format!("{}", item.number).into_bytes());
-                    } else if let Ok(text) = frame_slice_bytes(frame, item.text) {
-                        if !text.is_empty() {
-                            info.args.push(text);
-                        } else if let Some(h) = attached_handle(start, item.handle) {
-                            if let Ok(p) = handle_path(h) {
-                                if !p.is_empty() {
-                                    info.args.push(p);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } else if let Ok(p) =
-            frame_record::<libc::n_program_action>(frame, bytes, libc::N_PROGRAM_ACTION_SCHEMA)
-        {
-            if !exe.is_empty() {
-                info.args.push(exe.clone());
-            }
-            if let Ok(action) = frame_slice_bytes(frame, p.action) {
-                if !action.is_empty() {
-                    info.args.push(action);
-                }
-            }
-        } else if let Ok(p) =
-            frame_record::<libc::n_program_open_items>(frame, bytes, libc::N_PROGRAM_OPEN_SCHEMA)
-        {
-            if !exe.is_empty() {
-                info.args.push(exe.clone());
-            }
-            for i in 0..p.items.count {
-                let mut item = libc::n_program_item::default();
-                let bytes = size_of::<libc::n_program_item>() as u64;
-                if !unsafe { libc::n_frame_item(frame, p.items, i, (&raw mut item).cast(), bytes) } {
-                    break;
-                }
-                if let Ok(path) = frame_slice_bytes(frame, item.path) {
-                    if !path.is_empty() {
-                        info.args.push(path);
-                        continue;
-                    }
-                }
-                if let Some(h) = attached_handle(start, item.handle) {
-                    if let Ok(path) = handle_path(h) {
-                        if !path.is_empty() {
-                            info.args.push(path);
-                            continue;
-                        }
-                    }
-                }
-                if let Ok(addr) = frame_slice_bytes(frame, item.address) {
-                    if !addr.is_empty() {
-                        info.args.push(addr);
-                    }
-                }
+                info.passed = pairs.iter().map(|&[number, at]| (number as u32, attached(at))).collect();
             }
         }
-    }
-
-    if info.args.is_empty() && !exe.is_empty() {
-        info.args.push(exe);
+    } else if let Ok(p) =
+        frame_record::<libc::n_program_action>(frame, bytes, libc::N_PROGRAM_ACTION_SCHEMA)
+    {
+        if let Ok(action) = frame_slice_bytes(frame, p.action) {
+            if !action.is_empty() {
+                info.args.push(action);
+            }
+        }
+    } else if let Ok(p) =
+        frame_record::<libc::n_program_open_items>(frame, bytes, libc::N_PROGRAM_OPEN_SCHEMA)
+    {
+        for i in 0..p.items.count {
+            let mut item = libc::n_program_item::default();
+            let bytes = size_of::<libc::n_program_item>() as u64;
+            if !unsafe { libc::n_frame_item(frame, p.items, i, (&raw mut item).cast(), bytes) } {
+                break;
+            }
+            let shown = [
+                frame_slice_bytes(frame, item.path).unwrap_or_default(),
+                handle_path(attached(item.handle)).unwrap_or_default(),
+                frame_slice_bytes(frame, item.address).unwrap_or_default(),
+            ];
+            info.args.extend(shown.into_iter().find(|text| !text.is_empty()));
+        }
     }
     info
 }
@@ -538,53 +452,165 @@ pub fn startup_info() -> &'static StartupInfo {
     INFO.get_or_init(parse_startup_info)
 }
 
+/// 起動の時に番号 `number` で渡されたハンドル。
+pub fn passed_handle(number: u32) -> Option<libc::n_handle> {
+    startup_info().passed.iter().find(|&&(n, handle)| n == number && handle > 0).map(|&(_, handle)| handle)
+}
+
+/// 走らせているプログラムのファイルのパス：プログラムのノードと、その中の、このコードを写したファイル。
+pub fn program_file_path() -> io::Result<Vec<u8>> {
+    let code = program_file_path as fn() -> io::Result<Vec<u8>>;
+    let name = program_file(code as usize as u64)?;
+    let mut path = program_path()?;
+    if !path.ends_with(b"\\") {
+        path.push(b'\\');
+    }
+    path.extend_from_slice(&name);
+    Ok(path)
+}
+
 /// 起動したプログラムのノードの表示パス。
 pub fn program_path() -> io::Result<Vec<u8>> {
     handle_path(startup().program)
 }
 
-// ==== パス正規化・作業ディレクトリー・型付きノード解決 ====
-
-struct CwdState {
-    path: Vec<u8>,
-    /// `chdir` で開いたノードハンドル。初期状態（`startup().program`）では `None`。
-    handle: Option<OwnedHandle>,
+/// 起動したプログラムのノードが直に持つファイルのうち、番地 `address` のコードを写した物の名前。
+fn program_file(address: u64) -> io::Result<Vec<u8>> {
+    let image = image_at(address)?;
+    let program = startup().program;
+    let (_, node) = query_frame::<libc::n_store_info>(
+        program,
+        c_bytes(libc::N_STORE_QUERY_INFO),
+        libc::N_STORE_INFO_SCHEMA,
+    )?;
+    if node.volume_id != image.volume_id {
+        return Err(error_code(libc::N_ERR_NOT_FOUND));
+    }
+    let mut entries: *mut libc::n_store_entry = ptr::null_mut();
+    let count = cvt(unsafe {
+        libc::n_store_children(program, size_of::<libc::n_store_entry>() as u64, &mut entries)
+    })? as usize;
+    // SAFETY: n_store_children は count 件の並びを書く。0 件なら読まない。
+    let found = (0..count)
+        .map(|i| unsafe { &*entries.add(i) })
+        .find(|entry| entry.node_id == image.node_id)
+        .map(|entry| unsafe {
+            crate::slice::from_raw_parts(entry.name.utf8_ptr, entry.name.byte_len as usize).to_vec()
+        });
+    // SAFETY: entries は n_store_children が n_alloc で取った塊か NULL。
+    unsafe { libc::n_free(entries.cast()) };
+    found.ok_or_else(|| error_code(libc::N_ERR_NOT_FOUND))
 }
 
-static CWD: Mutex<Option<CwdState>> = Mutex::new(None);
-
-fn init_cwd() -> CwdState {
-    if let Some(ref initial) = startup_info().initial_cwd {
-        if let Ok(full) = normalize_path_bytes(initial, b"C:\\") {
-            if let Ok(h) = open_store_with_cwd(None, &full, libc::N_STORE_ACCESS_READ, 0, None) {
-                return CwdState { path: full, handle: Some(h) };
-            }
-            return CwdState { path: full, handle: None };
-        }
+/// このプロセスに写したイメージのうち、番地 `address` を含む物。
+fn image_at(address: u64) -> io::Result<libc::n_process_image> {
+    let mut frame: *mut libc::n_frame = ptr::null_mut();
+    let mut bytes = 0u64;
+    cvt(unsafe {
+        libc::n_handle_query_all(
+            startup().process,
+            n_text(c_bytes(libc::N_PROCESS_QUERY_IMAGES)),
+            &mut frame,
+            &mut bytes,
+        )
+    })?;
+    let answer = Answer(frame);
+    if !unsafe { libc::n_frame_is(answer.frame(), libc::N_PROCESS_IMAGES_SCHEMA) } {
+        return Err(error_code(libc::N_ERR_CORRUPT));
     }
-    let path = program_path().unwrap_or_else(|_| b"C:\\".to_vec());
-    CwdState { path, handle: None }
+    // SAFETY: 中身は struct n_process_image の並びで、n_handle_query_all が形を確かめた。
+    let images = unsafe {
+        crate::slice::from_raw_parts(
+            libc::n_frame_payload(answer.frame()).cast::<libc::n_process_image>(),
+            (*answer.frame()).payload_bytes as usize / size_of::<libc::n_process_image>(),
+        )
+    };
+    images
+        .iter()
+        .find(|image| address >= image.base && address - image.base < image.span)
+        .copied()
+        .ok_or_else(|| error_code(libc::N_ERR_NOT_FOUND))
+}
+
+// ==== パス正規化・作業ディレクトリー・型付きノード解決 ====
+
+/// パスを開く元になるハンドル。
+struct Base {
+    handle: libc::n_handle,
+    path: Vec<u8>,
+    access: u64,
+    /// このプロセスが開いた物なら、その持ち主。
+    _owned: Option<OwnedHandle>,
+}
+
+/// 起動の時に受けたノードとファイル。
+fn given_bases() -> &'static [Base] {
+    static BASES: OnceLock<Vec<Base>> = OnceLock::new();
+    BASES.get_or_init(|| {
+        let start = startup();
+        [start.program, start.system]
+            .iter()
+            .chain(attached_handles())
+            .filter_map(|&handle| {
+                let path = handle_path(handle).ok().filter(|path| !path.is_empty())?;
+                Some(Base { handle, path, access: handle_access(handle).ok()?, _owned: None })
+            })
+            .collect()
+    })
+}
+
+/// 起動の時に借りたノードとファイルのうち、子のプロセスに貸せる物。
+pub fn lendable_nodes() -> impl Iterator<Item = libc::n_handle> {
+    let start = startup();
+    given_bases()
+        .iter()
+        .filter(|base| base.access & libc::N_ACCESS_TRANSFER != 0)
+        .map(|base| base.handle)
+        .filter(|&handle| handle != start.program && handle != start.system)
+}
+
+/// 作業ディレクトリー。
+static CWD: Mutex<Option<Arc<Base>>> = Mutex::new(None);
+
+fn first_cwd() -> Base {
+    let start = startup();
+    let given = startup_info().cwd.as_ref();
+    let path = given
+        .and_then(|(path, _)| normalize_path_bytes(path, b"C:\\").ok())
+        .or_else(|| program_path().ok())
+        .unwrap_or_else(|| b"C:\\".to_vec());
+    let handle = given.map_or(start.program, |&(_, folder)| folder);
+    Base { handle, path, access: handle_access(handle).unwrap_or(0), _owned: None }
+}
+
+fn cwd() -> Arc<Base> {
+    let mut guard = CWD.lock().unwrap_or_else(|e| e.into_inner());
+    guard.get_or_insert_with(|| Arc::new(first_cwd())).clone()
 }
 
 /// 現在の作業ディレクトリーの完全パス。
 pub fn cwd_bytes() -> io::Result<Vec<u8>> {
-    let mut guard = CWD.lock().unwrap_or_else(|e| e.into_inner());
-    let state = guard.get_or_insert_with(init_cwd);
-    Ok(state.path.clone())
+    Ok(cwd().path.clone())
 }
 
 /// 作業ディレクトリーを変更する。ノードが開けることと、ファイルでないことを確かめる。
 pub fn set_cwd(p: &Path) -> io::Result<()> {
     let full = complete_path(p)?;
-    let handle = open_store(&full, libc::N_STORE_ACCESS_READ, 0, None)?;
-    let ty = handle_type_name(handle.as_raw_handle())?;
-    if ty == c_bytes(libc::N_TYPE_FILE) {
+    let folder = open_folder(&full)?;
+    let handle = folder.as_raw_handle();
+    if handle_type_name(handle)? == c_bytes(libc::N_TYPE_FILE) {
         return Err(error_code(libc::N_ERR_WRONG_TYPE));
     }
-    let canonical = handle_path(handle.as_raw_handle()).unwrap_or(full);
-    let mut guard = CWD.lock().unwrap_or_else(|e| e.into_inner());
-    *guard = Some(CwdState { path: canonical, handle: Some(handle) });
+    let path = handle_path(handle).ok().filter(|path| !path.is_empty()).unwrap_or(full);
+    let base = Base { handle, path, access: handle_access(handle)?, _owned: Some(folder) };
+    *CWD.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(base));
     Ok(())
+}
+
+/// 完全パス `full` のノードを、書けるなら書けるように開く。
+pub fn open_folder(full: &[u8]) -> io::Result<OwnedHandle> {
+    open_store(full, libc::N_STORE_ACCESS_READ | libc::N_STORE_ACCESS_WRITE, 0, None)
+        .or_else(|_| open_store(full, libc::N_STORE_ACCESS_READ, 0, None))
 }
 
 /// ドライブ接頭辞 `X:` の有無を調べる。
@@ -736,55 +762,9 @@ fn relative_below<'a>(base_path: &[u8], full: &'a [u8]) -> Option<&'a [u8]> {
     }
 }
 
-/// 完全パス `full` に最長一致する保持ノードハンドルと相対パスを探す。
-fn resolve_base(
-    cwd_handle: Option<libc::n_handle>,
-    full: &[u8],
-) -> io::Result<(libc::n_handle, Vec<u8>)> {
-    let start = startup();
-    let mut candidates: Vec<libc::n_handle> = Vec::with_capacity(4 + start.handle_count as usize);
-    if let Some(h) = cwd_handle {
-        if h > 0 {
-            candidates.push(h);
-        }
-    }
-    if start.program > 0 {
-        candidates.push(start.program);
-    }
-    if start.system > 0 {
-        candidates.push(start.system);
-    }
-    if !start.handles.is_null() {
-        for i in 0..start.handle_count as usize {
-            let h = unsafe { *start.handles.add(i) };
-            if h > 0 {
-                candidates.push(h);
-            }
-        }
-    }
-
-    let mut best: Option<(usize, libc::n_handle, Vec<u8>)> = None;
-    for h in candidates {
-        let Ok(p) = handle_path(h) else { continue };
-        if p.is_empty() {
-            continue;
-        }
-        if let Some(rel) = relative_below(&p, full) {
-            let score = p.len();
-            if best.as_ref().is_none_or(|&(b, _, _)| score > b) {
-                best = Some((score, h, rel.to_vec()));
-            }
-        }
-    }
-    match best {
-        Some((_, h, rel)) => Ok((h, rel)),
-        None => Err(error_code(libc::N_ERR_NOT_FOUND)),
-    }
-}
-
-/// `base` から相対パス `rel` を開く（`rel` が空なら `base` を複製する）。
-pub fn open_store_at(
-    base: libc::n_handle,
+/// `base` から相対パス `rel` を開く（`rel` が空なら `base` を複製する）。開いたハンドルは、`base` の共通の権利も持つ。
+fn open_store_at(
+    base: &Base,
     rel: &[u8],
     access: u64,
     flags: u64,
@@ -794,85 +774,42 @@ pub fn open_store_at(
         if flags & libc::N_STORE_OPEN_NEW != 0 {
             return Err(error_code(libc::N_ERR_EXISTS));
         }
-        let mut dup: libc::n_handle = 0;
-        cvt(unsafe { libc::n_handle_duplicate(base, access, &mut dup) })?;
-        return Ok(unsafe { OwnedHandle::from_raw_handle(dup) });
+        return duplicate_with(base.handle, access | base.access & libc::N_ACCESS_COMMON);
     }
     let mut out: libc::n_handle = 0;
-    if flags == 0 && create_type.is_none() {
-        cvt(unsafe { libc::n_handle_open(base, n_text(rel), access, ptr::null(), &mut out) })?;
-        return Ok(unsafe { OwnedHandle::from_raw_handle(out) });
-    }
-    let ty = create_type.unwrap_or(b"");
-    let head_len = size_of::<libc::n_frame>();
-    let fixed_len = size_of::<libc::n_store_open>();
-    let payload_len = align_up_8(fixed_len + ty.len());
-    let total_len = head_len + payload_len;
-    let mut words = vec![0u64; total_len / size_of::<u64>()];
-    let raw = words.as_mut_ptr().cast::<u8>();
-    unsafe {
-        ptr::write(
-            raw.cast::<libc::n_frame>(),
-            libc::n_frame_head(libc::N_STORE_OPEN_SCHEMA, fixed_len as u64, payload_len as u64, 0),
-        );
-        ptr::write(
-            raw.add(head_len).cast::<libc::n_store_open>(),
-            libc::n_store_open {
-                flags,
-                type_: libc::n_frame_slice {
-                    at: if ty.is_empty() { 0 } else { (head_len + fixed_len) as u64 },
-                    count: ty.len() as u64,
-                },
-                lifetime: 0,
-                id: 0,
-            },
-        );
-        if !ty.is_empty() {
-            ptr::copy_nonoverlapping(ty.as_ptr(), raw.add(head_len + fixed_len), ty.len());
-        }
-    }
-    let frames = libc::n_frames {
-        params: raw.cast::<libc::n_frame>(),
-        params_bytes: total_len as u64,
-        answer: ptr::null_mut(),
-        answer_bytes: 0,
-    };
-    cvt(unsafe { libc::n_handle_open(base, n_text(rel), access, &frames, &mut out) })?;
+    let ty = n_text(create_type.unwrap_or(b""));
+    cvt(unsafe { libc::n_path_open(base.handle, n_text(rel), access, flags, ty, &mut out) })?;
+    // SAFETY: n_path_open が開いたハンドルで、ほかに持ち主は無い。
     Ok(unsafe { OwnedHandle::from_raw_handle(out) })
 }
 
-fn open_store_with_cwd(
-    cwd_handle: Option<libc::n_handle>,
-    full: &[u8],
-    access: u64,
-    flags: u64,
-    create_type: Option<&[u8]>,
-) -> io::Result<OwnedHandle> {
-    let (base, rel) = resolve_base(cwd_handle, full)?;
-    open_store_at(base, &rel, access, flags, create_type)
-}
-
-/// 完全パス `full` のノードまたはファイルを開く。
+/// 完全パス `full` のノードまたはファイルを、持っているハンドルから開く。元にするのは、権利 `access` を持ち、パスが一番長く
+/// 一致する物。その先がほかのプログラムのノードで断られたら、次の物。
 pub fn open_store(
     full: &[u8],
     access: u64,
     flags: u64,
     create_type: Option<&[u8]>,
 ) -> io::Result<OwnedHandle> {
-    // ロックを保持したまま open しないよう、cwd ハンドルがあれば一旦複製して使う。
-    let held: Option<OwnedHandle> = {
-        let mut guard = CWD.lock().unwrap_or_else(|e| e.into_inner());
-        let state = guard.get_or_insert_with(init_cwd);
-        state.handle.as_ref().and_then(|h| {
-            let mut dup: libc::n_handle = 0;
-            if unsafe { libc::n_handle_duplicate(h.as_raw_handle(), 0, &mut dup) } >= 0 && dup > 0 {
-                Some(unsafe { OwnedHandle::from_raw_handle(dup) })
-            } else {
-                None
-            }
+    let cwd = cwd();
+    let mut bases: Vec<(bool, usize, &Base, &[u8])> = crate::iter::once(&*cwd)
+        .chain(given_bases())
+        .filter_map(|base| {
+            let rel = relative_below(&base.path, full)?;
+            Some((access & !base.access == 0, base.path.len(), base, rel))
         })
-    };
-    open_store_with_cwd(held.as_ref().map(|h| h.as_raw_handle()), full, access, flags, create_type)
+        .collect();
+    bases.sort_by_key(|&(able, length, ..)| crate::cmp::Reverse((able, length)));
+    let mut refused = None;
+    for (_, _, base, rel) in bases {
+        match open_store_at(base, rel, access, flags, create_type) {
+            Err(e) if e.raw_os_error() == Some(libc::N_ERR_DENIED as i32) => {
+                refused.get_or_insert(e);
+            }
+            result => return result,
+        }
+    }
+    Err(refused.unwrap_or_else(|| error_code(libc::N_ERR_NOT_FOUND)))
 }
 
 /// 完全パス `full` を `(親ノードのハンドル, 子の名前)` へ解決する。

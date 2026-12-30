@@ -7,7 +7,9 @@ use crate::ffi::{OsStr, OsString};
 use crate::io;
 use crate::os::nocturne::ffi::{OsStrExt, OsStringExt};
 use crate::path::{Path, PathBuf};
-use crate::sys::pal::{cwd_bytes, handle_path, path_from_bytes, program_path, set_cwd, startup};
+use crate::sys::pal::{
+    cwd_bytes, handle_path, path_from_bytes, program_file_path, program_path, set_cwd, startup,
+};
 use crate::{fmt, iter, slice};
 
 const PATH_SEPARATOR: u8 = b';';
@@ -92,13 +94,9 @@ impl fmt::Display for JoinPathsError {
 
 impl crate::error::Error for JoinPathsError {}
 
-/// 走らせているプログラムのノードのパス（起動フレームの `program` ハンドルの問い `"path"`）。
+/// 走らせているプログラムのファイルのパス：プログラムのノードと、その中の、このコードを写したファイル。
 pub fn current_exe() -> io::Result<PathBuf> {
-    let bytes = program_path()?;
-    if bytes.is_empty() {
-        return Err(io::const_error!(io::ErrorKind::NotFound, "program node has no path"));
-    }
-    Ok(path_from_bytes(bytes))
+    program_file_path().map(path_from_bytes)
 }
 
 pub fn temp_dir() -> PathBuf {
