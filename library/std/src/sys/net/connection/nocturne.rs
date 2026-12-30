@@ -159,13 +159,20 @@ where
     }
 }
 
-/// ハンドルの local と remote の端（`N_SOCKET_ENDPOINTS`）。
-fn endpoints(h: libc::n_handle) -> io::Result<(libc::n_net_endpoint, libc::n_net_endpoint)> {
+/// 自分の側の端。
+fn local_endpoint(h: libc::n_handle) -> io::Result<SocketAddr> {
     let mut local = libc::n_net_endpoint::default();
-    let mut remote = libc::n_net_endpoint::default();
-    let mut req = libc::n_net_endpoints { local: &mut local, remote: &mut remote };
+    let mut req = libc::n_net_endpoints { local: &mut local, remote: ptr::null_mut() };
     cvt(call(h, libc::N_SOCKET_ENDPOINTS, &mut req))?;
-    Ok((local, remote))
+    Ok(from_native(&local))
+}
+
+/// 相手の側の端。相手があるのは TCP の接続だけ。
+fn remote_endpoint(h: libc::n_handle) -> io::Result<SocketAddr> {
+    let mut remote = libc::n_net_endpoint::default();
+    let mut req = libc::n_net_endpoints { local: ptr::null_mut(), remote: &mut remote };
+    cvt(call(h, libc::N_SOCKET_ENDPOINTS, &mut req))?;
+    Ok(from_native(&remote))
 }
 
 fn tcp_status(h: libc::n_handle) -> io::Result<libc::n_net_tcp_status> {
@@ -471,11 +478,11 @@ impl TcpStream {
     }
 
     pub fn peer_addr(&self) -> io::Result<SocketAddr> {
-        endpoints(self.0.raw()).map(|(_, remote)| from_native(&remote))
+        remote_endpoint(self.0.raw())
     }
 
     pub fn socket_addr(&self) -> io::Result<SocketAddr> {
-        endpoints(self.0.raw()).map(|(local, _)| from_native(&local))
+        local_endpoint(self.0.raw())
     }
 
     /// 書く側の終わりは FIN（`N_TCP_FINISH`）。読む側の終わりはこちらで読みを止める。
@@ -568,8 +575,11 @@ impl TcpStream {
 impl fmt::Debug for TcpStream {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut d = f.debug_struct("TcpStream");
-        if let Ok((local, remote)) = endpoints(self.0.raw()) {
-            d.field("addr", &from_native(&local)).field("peer", &from_native(&remote));
+        if let Ok(local) = self.socket_addr() {
+            d.field("addr", &local);
+        }
+        if let Ok(remote) = self.peer_addr() {
+            d.field("peer", &remote);
         }
         d.field("id", &self.0.raw()).finish()
     }
@@ -589,7 +599,7 @@ impl TcpListener {
     }
 
     pub fn socket_addr(&self) -> io::Result<SocketAddr> {
-        endpoints(self.0.raw()).map(|(local, _)| from_native(&local))
+        local_endpoint(self.0.raw())
     }
 
     pub fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {
@@ -702,7 +712,7 @@ impl UdpSocket {
     }
 
     pub fn socket_addr(&self) -> io::Result<SocketAddr> {
-        endpoints(self.raw()).map(|(local, _)| from_native(&local))
+        local_endpoint(self.raw())
     }
 
     /// 受けた記録が datagram で、connect の相手から（相手が無ければ誰からでも）なら、その元。
