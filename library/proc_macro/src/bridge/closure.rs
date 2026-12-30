@@ -14,6 +14,8 @@ pub(super) struct Closure<'a> {
     _marker: PhantomData<*mut &'a mut ()>,
 }
 
+// rustc の写しの crate（rustc_proc_macro）と手続きマクロの間を渡る型なので、名前が crate によらない C の型にする。
+#[repr(C)]
 struct Env;
 
 impl<'a, F: FnMut(Buffer) -> Buffer> From<&'a mut F> for Closure<'a> {
