@@ -43,7 +43,7 @@ use rustc_data_structures::fx::{FxHashMap, FxHashSet};
 use rustc_macros::StableHash;
 use rustc_span::{Symbol, sym};
 
-use crate::spec::{Arch, FloatAbi, LlvmAbi, RustcAbi, Target};
+use crate::spec::{Arch, FloatAbi, LlvmAbi, Os, RustcAbi, Target};
 
 /// Features that control behaviour of rustc, rather than the codegen. Not to be included in
 /// `cfg(target_feature)`, `sess.internal_target_features`, or the backend's feature list.
@@ -1369,6 +1369,10 @@ impl Target {
                 // We use our own ABI indicator here; LLVM does not have anything native.
                 // Every case should require or forbid `soft-float`!
                 match self.rustc_abi {
+                    None if self.os == Os::Nocturne => {
+                        // Nocturne の呼び出し規約は、浮動小数を SSE のレジスターだけで渡す。
+                        FeatureConstraints { required: &["sse2"], incompatible: &["soft-float"] }
+                    }
                     None => {
                         // Default hardfloat ABI. On x86-64, this always includes SSE2.
                         FeatureConstraints {
