@@ -2155,7 +2155,10 @@ impl<'a, 'll, 'tcx> Builder<'a, 'll, 'tcx> {
         let is_indirect_call = unsafe { llvm::LLVMRustIsNonGVFunctionPointerTy(llfn) };
         if self.tcx.sess.target.forward_cfi {
             // 前向きの CFI を ABI に持つ target：照らさない呼び出しは無い。
-            let fn_abi = fn_abi.filter(|_| is_indirect_call)?;
+            if !is_indirect_call {
+                return None;
+            }
+            let fn_abi = fn_abi.unwrap_or_else(|| bug!("関数の型の無い間接の呼び出し：{llfn:?}"));
             let id = crate::nos::forward_cfi_id(self.cx, fn_abi, instance, fn_attrs)?;
             return Some(llvm::OperandBundleBox::new("kcfi", &[self.cx.kcfi_typeid(id)]));
         }

@@ -1,9 +1,18 @@
-//! ストアのノードとファイルの欄（`struct n_store_info`）。
+//! ストアのノードとファイル：欄（`struct n_store_info`）と、ハンドル。
 
 #![stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
 
 use crate::fs::Metadata;
-use crate::sys::AsInner;
+use crate::io;
+use crate::os::nocturne::io::OwnedHandle;
+use crate::path::Path;
+use crate::sys::{AsInner, complete_path, open_store};
+
+/// `path` のノードかファイルを、このプロセスが持つハンドルの下から、権利 `access`（`N_STORE_ACCESS_*`）で開く。
+#[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
+pub fn open_handle<P: AsRef<Path>>(path: P, access: u64) -> io::Result<OwnedHandle> {
+    open_store(&complete_path(path.as_ref())?, access, 0, None)
+}
 
 /// `Metadata` の Nocturne の欄。
 #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]

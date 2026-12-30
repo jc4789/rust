@@ -236,6 +236,11 @@ impl<'ll, 'tcx> IntrinsicCallBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
                     _ => span_bug!(span, "Incompatible OperandValue for select_unpredictable"),
                 }
             }
+            sym::catch_unwind if self.tcx.sess.target.os == Os::Nocturne => {
+                let [run, data, caught] = [0, 1, 2].map(|index| args[index].immediate());
+                let types = [0, 1, 2].map(|index| args[index].layout.ty);
+                crate::nocturne::catch_unwind(self, [run, data, caught], types)
+            }
             sym::catch_unwind => catch_unwind_intrinsic(
                 self,
                 args[0].immediate(),
@@ -1711,7 +1716,7 @@ fn codegen_gnu_try<'ll, 'tcx>(
 
 // Helper function to give a Block to a closure to codegen a shim function.
 // This is currently primarily used for the `try` intrinsic functions above.
-fn gen_fn<'a, 'll, 'tcx>(
+pub(crate) fn gen_fn<'a, 'll, 'tcx>(
     cx: &'a CodegenCx<'ll, 'tcx>,
     name: &str,
     rust_fn_sig: ty::PolyFnSig<'tcx>,

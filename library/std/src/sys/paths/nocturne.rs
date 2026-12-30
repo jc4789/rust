@@ -5,10 +5,9 @@
 
 use crate::ffi::{OsStr, OsString};
 use crate::io;
-use crate::os::nocturne::ffi::{OsStrExt, OsStringExt};
 use crate::path::{Path, PathBuf};
 use crate::sys::pal::{
-    cwd_bytes, handle_path, path_from_bytes, program_file_path, program_path, set_cwd, startup,
+    cwd_bytes, handle_path, path_from_bytes, program_file_path, program_path, set_cwd, user_node,
 };
 use crate::{fmt, iter, slice};
 
@@ -74,7 +73,7 @@ where
 {
     let mut joined = Vec::new();
     for (i, path) in paths.enumerate() {
-        let path = path.as_ref().as_bytes();
+        let path = path.as_ref().as_encoded_bytes();
         if i > 0 {
             joined.push(PATH_SEPARATOR)
         }
@@ -83,7 +82,8 @@ where
         }
         joined.extend_from_slice(path);
     }
-    Ok(OsStringExt::from_vec(joined))
+    // SAFETY: OsStr のバイトの列と、ASCII の区切りだけをつないだ物。
+    Ok(unsafe { OsString::from_encoded_bytes_unchecked(joined) })
 }
 
 impl fmt::Display for JoinPathsError {
@@ -99,32 +99,18 @@ pub fn current_exe() -> io::Result<PathBuf> {
     program_file_path().map(path_from_bytes)
 }
 
+/// プログラムのノードの下の `tmp`。
 pub fn temp_dir() -> PathBuf {
-    // プログラム自身のノードの下の tmp（ノード木モデル）。取れなければ C:\。
-    if let Ok(mut p) = program_path() {
-        if !p.is_empty() {
-            if !p.ends_with(b"\\") {
-                p.push(b'\\');
-            }
-            p.extend_from_slice(b"tmp");
-            return path_from_bytes(p);
-        }
-    }
-    PathBuf::from("C:\\")
+    let mut path = program_path().map(path_from_bytes).unwrap_or_default();
+    path.push("tmp");
+    path
 }
 
+/// 渡された、今の利用者のノード。無ければ、プログラムのノード。
 pub fn home_dir() -> Option<PathBuf> {
-    // 起動時に渡されたハンドルの中に利用者のノード（`X:\Users\<名前>`）があればそれを返す。
-    let start = startup();
-    if !start.handles.is_null() {
-        for i in 0..start.handle_count as usize {
-            let h = unsafe { *start.handles.add(i) };
-            if let Ok(p) = handle_path(h) {
-                if p.len() > 9 && p[1..9].eq_ignore_ascii_case(b":\\Users\\") {
-                    return Some(path_from_bytes(p));
-                }
-            }
-        }
-    }
-    program_path().ok().filter(|p| !p.is_empty()).map(path_from_bytes)
+    user_node()
+        .and_then(|node| handle_path(node).ok())
+        .or_else(|| program_path().ok())
+        .filter(|path| !path.is_empty())
+        .map(path_from_bytes)
 }

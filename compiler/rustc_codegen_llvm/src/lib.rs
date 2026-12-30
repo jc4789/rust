@@ -36,6 +36,7 @@ mod llvm;
 mod llvm_util;
 mod macros;
 mod mono_item;
+mod nocturne;
 mod nos;
 mod type_;
 mod type_of;

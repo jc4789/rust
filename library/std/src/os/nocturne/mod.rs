@@ -6,7 +6,6 @@
 #![stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-pub mod ffi;
 pub mod fs;
 pub mod io;
 pub mod net;
@@ -15,9 +14,6 @@ pub mod process;
 /// よく使う拡張の trait と型。
 #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
 pub mod prelude {
-    #[doc(no_inline)]
-    #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
-    pub use super::ffi::{OsStrExt, OsStringExt};
     #[doc(no_inline)]
     #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
     pub use super::fs::MetadataExt;

@@ -2005,8 +2005,10 @@ impl<'a> NosLinker<'a> {
             .map(|p| p.dir.to_path_buf())
             .collect();
         // Nocturne の上で動く rustc は、最後に OS のライブラリーのフォルダーを探す（tsuki の既定の SDK の隣と同じ）。
-        let system: &[PathBuf] =
-            if cfg!(target_os = "nocturne") { &[PathBuf::from(r"C:\Nocturne\Libraries")] } else { &[] };
+        #[cfg(target_os = "nocturne")]
+        let system = std::os::nocturne::process::system_path().ok().map(|os| os.join("Libraries"));
+        #[cfg(not(target_os = "nocturne"))]
+        let system: Option<PathBuf> = None;
         let dirs = self.search_dirs.iter().chain(cli.iter()).chain(system.iter());
         match dirs.map(|dir| dir.join(&file)).find(|path| path.is_file()) {
             Some(path) => {

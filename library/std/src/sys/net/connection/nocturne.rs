@@ -19,9 +19,6 @@ use super::each_addr;
 use crate::sys::pal::{create_cq, cvt, duplicate, error_code, failed_with, n_text, unsupported};
 use crate::time::Duration;
 
-/// カーネルが IPv4 の datagram に書く TTL。
-const TTL: u32 = 64;
-
 fn net_reason_error(reason: u64) -> io::Error {
     match reason {
         libc::N_NET_UNREACHABLE => io::Error::from(io::ErrorKind::HostUnreachable),
@@ -177,7 +174,31 @@ fn tcp_status(h: libc::n_handle) -> io::Result<libc::n_net_tcp_status> {
     Ok(st)
 }
 
+/// 受けの輪の、このプロセスの写し。写しは輪の 2 倍で、後ろの半分は前の半分と同じページなので、折り返しをまたぐ物も一続きに読める。
+struct Ring {
+    view: *const u8,
+    bytes: u64,
+}
+
+// SAFETY: 写しは読むだけで、どのスレッドからも同じ物が読める。
+unsafe impl Send for Ring {}
+
+impl Ring {
+    /// 輪の位置 `position` のバイトの番地。
+    fn at(&self, position: u64) -> *const u8 {
+        self.view.wrapping_add((position % self.bytes) as usize)
+    }
+}
+
+impl Drop for Ring {
+    fn drop(&mut self) {
+        unsafe { libc::n_memory_release(0, self.view.cast_mut().cast(), 2 * self.bytes) };
+    }
+}
+
 struct Connection {
+    /// 受けの輪の写し。`peek` が初めて使う時に作る。受けた物を取り出す者と、写しから読む者は、この錠を持つ。
+    ring: Mutex<Option<Ring>>,
     id: RawHandle,
     read_timeout: Timeout,
     write_timeout: Timeout,
@@ -189,6 +210,7 @@ struct Connection {
 impl Connection {
     fn with(id: RawHandle) -> Arc<Connection> {
         Arc::new(Connection {
+            ring: Mutex::new(None),
             id,
             read_timeout: Timeout::new(),
             write_timeout: Timeout::new(),
@@ -227,6 +249,63 @@ impl Connection {
 
     fn nonblocking(&self) -> bool {
         self.nonblocking.load(Ordering::Relaxed)
+    }
+
+    /// 受けた物を取り出す操作 `op`。
+    fn take<T>(&self, op: u64, args: &mut T) -> libc::n_result {
+        let _taking = self.ring.lock().unwrap_or_else(|e| e.into_inner());
+        call(self.id, op, args)
+    }
+
+    /// 受けの輪の写しを `ring` に用意し、まだ取り出していない物の始まりの位置を返す。
+    fn map_ring<'a>(&self, ring: &'a mut Option<Ring>) -> Result<(&'a Ring, u64), libc::n_result> {
+        let mut now = libc::n_net_ring::default();
+        let mut req = libc::n_net_ring_map { bytes: 0, out: &mut now };
+        let r = call(self.id, libc::N_SOCKET_RING_MAP, &mut req);
+        if r < 0 {
+            return Err(r);
+        }
+        // SAFETY: N_SOCKET_RING_MAP が開いたハンドルで、ほかに持ち主は無い。
+        let memory = unsafe { OwnedHandle::from_raw_handle(now.memory) };
+        if ring.is_none() {
+            let mut view = ptr::null_mut();
+            let r = unsafe {
+                libc::n_section_map(memory.as_raw_handle(), 0, 0, 2 * now.bytes, libc::N_MEMORY_READ, &mut view)
+            };
+            if r < 0 {
+                return Err(r);
+            }
+            *ring = Some(Ring { view: view.cast_const().cast(), bytes: now.bytes });
+        }
+        Ok((ring.as_ref().unwrap(), now.consumed))
+    }
+
+    /// 受けたバイトを、取り出さずに `buf` へ写す。0 は相手の終わり。
+    fn peek_bytes(&self, buf: &mut [u8]) -> libc::n_result {
+        let mut ring = self.ring.lock().unwrap_or_else(|e| e.into_inner());
+        let (ring, mut position) = match self.map_ring(&mut ring) {
+            Ok(mapped) => mapped,
+            Err(r) => return r,
+        };
+        let readable = call(self.id, libc::N_SOCKET_RING_CONSUMED, &mut position);
+        if readable <= 0 {
+            return readable;
+        }
+        let n = buf.len().min(readable as usize);
+        // SAFETY: position から readable バイトは読め、取り出す者は錠を待つので、上書きされない。
+        unsafe { ptr::copy_nonoverlapping(ring.at(position), buf.as_mut_ptr(), n) };
+        n as libc::n_result
+    }
+
+    /// 閉じた接続の誤りを、終わりの理由（`N_TCP_STATUS` の `reason`）にする。
+    fn explained(&self, result: io::Result<u64>) -> io::Result<usize> {
+        match result {
+            Err(e) if e.raw_os_error() == Some(libc::N_ERR_CLOSED as i32) => Err(match tcp_status(self.id) {
+                Ok(st) if st.reason != libc::N_NET_OK => net_reason_error(st.reason),
+                _ => e,
+            }),
+            result => result.map(|n| n as usize),
+        }
     }
 
     /// 今の TCP の選び（`N_TCP_OPTIONS`）。
@@ -336,33 +415,27 @@ impl TcpStream {
         Ok(self.0.write_timeout.get())
     }
 
-    /// カーネルの TCP は受けた内容を残して見せる口を持たない。
-    pub fn peek(&self, _: &mut [u8]) -> io::Result<usize> {
-        unsupported()
+    /// 受けたバイトを、残したまま読む。
+    pub fn peek(&self, buf: &mut [u8]) -> io::Result<usize> {
+        self.receive(buf, |buf| self.0.peek_bytes(buf))
     }
 
     pub fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
+        self.receive(buf, |buf| {
+            let mut arg = libc::n_net_tcp_receive { data: buf.as_mut_ptr().cast(), bytes: buf.len() as u64 };
+            self.0.take(libc::N_TCP_RECEIVE, &mut arg)
+        })
+    }
+
+    /// `buf` へ受ける操作 `op` を、読める物か相手の終わりが来るまで試す。
+    fn receive(&self, buf: &mut [u8], mut op: impl FnMut(&mut [u8]) -> libc::n_result) -> io::Result<usize> {
         if buf.is_empty() || self.0.read_closed.load(Ordering::Relaxed) {
             return Ok(0);
         }
-        let h = self.0.raw();
         let deadline = self.0.read_timeout.deadline();
-        let mut arg = libc::n_net_tcp_receive { data: buf.as_mut_ptr().cast(), bytes: buf.len() as u64 };
-        let res = retry_socket(h, libc::N_SOCKET_RECEIVABLE, self.0.nonblocking(), deadline, || {
-            call(h, libc::N_TCP_RECEIVE, &mut arg)
-        });
-        match res {
-            Ok(n) => Ok(n as usize),
-            Err(e) if e.raw_os_error() == Some(libc::N_ERR_CLOSED as i32) => {
-                if let Ok(st) = tcp_status(h) {
-                    if st.reason != libc::N_NET_OK {
-                        return Err(net_reason_error(st.reason));
-                    }
-                }
-                Err(e)
-            }
-            Err(e) => Err(e),
-        }
+        self.0.explained(retry_socket(self.0.raw(), libc::N_SOCKET_RECEIVABLE, self.0.nonblocking(), deadline, || {
+            op(buf)
+        }))
     }
 
     pub fn read_buf(&self, cursor: BorrowedCursor<'_, u8>) -> io::Result<()> {
@@ -384,21 +457,9 @@ impl TcpStream {
         let h = self.0.raw();
         let deadline = self.0.write_timeout.deadline();
         let mut arg = libc::n_net_tcp_send { data: buf.as_ptr().cast(), bytes: buf.len() as u64, flags: 0 };
-        let res = retry_socket(h, libc::N_SOCKET_SENDABLE, self.0.nonblocking(), deadline, || {
+        self.0.explained(retry_socket(h, libc::N_SOCKET_SENDABLE, self.0.nonblocking(), deadline, || {
             call(h, libc::N_TCP_SEND, &mut arg)
-        });
-        match res {
-            Ok(n) => Ok(n as usize),
-            Err(e) if e.raw_os_error() == Some(libc::N_ERR_CLOSED as i32) => {
-                if let Ok(st) = tcp_status(h) {
-                    if st.reason != libc::N_NET_OK {
-                        return Err(net_reason_error(st.reason));
-                    }
-                }
-                Err(e)
-            }
-            Err(e) => Err(e),
-        }
+        }))
     }
 
     pub fn write_vectored(&self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
@@ -472,12 +533,12 @@ impl TcpStream {
         Ok(self.0.options()?.no_delay != 0)
     }
 
-    pub fn set_ttl(&self, ttl: u32) -> io::Result<()> {
-        if ttl == TTL { Ok(()) } else { unsupported() }
+    pub fn set_ttl(&self, _: u32) -> io::Result<()> {
+        unsupported()
     }
 
     pub fn ttl(&self) -> io::Result<u32> {
-        Ok(TTL)
+        unsupported()
     }
 
     pub fn set_hop_limit_v6(&self, _: u8) -> io::Result<()> {
@@ -564,12 +625,12 @@ impl TcpListener {
         Ok(TcpListener(self.0.clone()))
     }
 
-    pub fn set_ttl(&self, ttl: u32) -> io::Result<()> {
-        if ttl == TTL { Ok(()) } else { unsupported() }
+    pub fn set_ttl(&self, _: u32) -> io::Result<()> {
+        unsupported()
     }
 
     pub fn ttl(&self) -> io::Result<u32> {
-        Ok(TTL)
+        unsupported()
     }
 
     pub fn set_hop_limit_v6(&self, _: u8) -> io::Result<()> {
@@ -644,6 +705,13 @@ impl UdpSocket {
         endpoints(self.raw()).map(|(local, _)| from_native(&local))
     }
 
+    /// 受けた記録が datagram で、connect の相手から（相手が無ければ誰からでも）なら、その元。
+    fn sender(&self, reason: u64, from: &libc::n_net_endpoint) -> Option<SocketAddr> {
+        let from = from_native(from);
+        let peer = *self.peer.lock().unwrap_or_else(|e| e.into_inner());
+        (reason == libc::N_NET_OK && peer.is_none_or(|p| p == from)).then_some(from)
+    }
+
     /// 次の datagram（入らない分は捨てる）。ICMP の誤り知らせや相手以外の datagram は読み飛ばす。
     fn receive(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
         let h = self.raw();
@@ -662,16 +730,12 @@ impl UdpSocket {
             };
             let mut list = libc::n_net_receive_list { list: &mut item, count: 1 };
             let got = retry_socket(h, libc::N_SOCKET_RECEIVABLE, nonblocking, deadline, || {
-                call(h, libc::N_UDP_RECEIVE, &mut list)
+                self.connection.take(libc::N_UDP_RECEIVE, &mut list)
             })?;
-            if got == 0 || item.reason != libc::N_NET_OK {
-                continue;
-            }
-            let n = (item.bytes as usize).min(buf.len());
-            let from = from_native(&item.from);
-            let peer = *self.peer.lock().unwrap_or_else(|e| e.into_inner());
-            if peer.is_none_or(|p| p == from) {
-                return Ok((n, from));
+            if got > 0
+                && let Some(from) = self.sender(item.reason, &item.from)
+            {
+                return Ok((buf.len().min(item.bytes as usize), from));
             }
         }
     }
@@ -680,8 +744,35 @@ impl UdpSocket {
         self.receive(buf)
     }
 
-    pub fn peek_from(&self, _: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
-        unsupported()
+    /// 次の datagram を、残したまま読む。ICMP の誤り知らせや相手以外の datagram は捨てる。
+    pub fn peek_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+        let c = &*self.connection;
+        let mut sender = None;
+        let n = retry_socket(c.id, libc::N_SOCKET_RECEIVABLE, c.nonblocking(), c.read_timeout.deadline(), || {
+            let mut ring = c.ring.lock().unwrap_or_else(|e| e.into_inner());
+            let (ring, mut position) = match c.map_ring(&mut ring) {
+                Ok(mapped) => mapped,
+                Err(r) => return r,
+            };
+            loop {
+                let readable = call(c.id, libc::N_SOCKET_RING_CONSUMED, &mut position);
+                if readable < 0 {
+                    return readable;
+                }
+                const HEAD: u64 = size_of::<libc::n_net_ring_datagram>() as u64;
+                // SAFETY: position には記録の頭があり、頭は N_NET_RING_ALIGN に揃う。取り出す者は錠を待つので、上書きされない。
+                let head = unsafe { ring.at(position).cast::<libc::n_net_ring_datagram>().read() };
+                sender = self.sender(head.reason, &head.from);
+                if sender.is_some() {
+                    let n = buf.len().min(head.bytes as usize);
+                    // SAFETY: 記録の中身は頭のすぐ後ろに一続きである。
+                    unsafe { ptr::copy_nonoverlapping(ring.at(position + HEAD), buf.as_mut_ptr(), n) };
+                    return n as libc::n_result;
+                }
+                position += (HEAD + head.bytes).next_multiple_of(libc::N_NET_RING_ALIGN);
+            }
+        })?;
+        Ok((n as usize, sender.unwrap()))
     }
 
     /// 一つの datagram を送る。
@@ -798,12 +889,12 @@ impl UdpSocket {
         cvt(call(self.raw(), libc::N_UDP_JOIN, &mut arg)).map(drop)
     }
 
-    pub fn set_ttl(&self, ttl: u32) -> io::Result<()> {
-        if ttl == TTL { Ok(()) } else { unsupported() }
+    pub fn set_ttl(&self, _: u32) -> io::Result<()> {
+        unsupported()
     }
 
     pub fn ttl(&self) -> io::Result<u32> {
-        Ok(TTL)
+        unsupported()
     }
 
     pub fn set_hop_limit_v6(&self, _: u8) -> io::Result<()> {
@@ -835,8 +926,8 @@ impl UdpSocket {
         self.receive(buf).map(|(n, _)| n)
     }
 
-    pub fn peek(&self, _: &mut [u8]) -> io::Result<usize> {
-        unsupported()
+    pub fn peek(&self, buf: &mut [u8]) -> io::Result<usize> {
+        self.peek_from(buf).map(|(n, _)| n)
     }
 
     pub fn send(&self, buf: &[u8]) -> io::Result<usize> {

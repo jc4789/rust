@@ -84,11 +84,9 @@ pub fn link_or_copy<P: AsRef<Path>, Q: AsRef<Path>>(p: P, q: Q) -> io::Result<Li
     fs::copy(p, q).map(|_| LinkOrCopy::Copy)
 }
 
-#[cfg(any(unix, all(target_os = "wasi", target_env = "p1"), target_os = "nocturne"))]
+#[cfg(any(unix, all(target_os = "wasi", target_env = "p1")))]
 pub fn path_to_c_string(p: &Path) -> CString {
     use std::ffi::OsStr;
-    #[cfg(target_os = "nocturne")]
-    use std::os::nocturne::ffi::OsStrExt;
     #[cfg(unix)]
     use std::os::unix::ffi::OsStrExt;
     #[cfg(all(target_os = "wasi", target_env = "p1"))]
@@ -96,6 +94,10 @@ pub fn path_to_c_string(p: &Path) -> CString {
 
     let p: &OsStr = p.as_ref();
     CString::new(p.as_bytes()).unwrap()
+}
+#[cfg(target_os = "nocturne")]
+pub fn path_to_c_string(p: &Path) -> CString {
+    CString::new(p.as_os_str().as_encoded_bytes()).unwrap()
 }
 #[cfg(windows)]
 pub fn path_to_c_string(p: &Path) -> CString {

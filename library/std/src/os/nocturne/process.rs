@@ -2,10 +2,16 @@
 
 #![stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
 
-use crate::fmt;
 use crate::os::nocturne::io::RawHandle;
-use crate::process;
-use crate::sys::{AsInner, AsInnerMut, FromInner};
+use crate::path::PathBuf;
+use crate::sys::{AsInner, AsInnerMut, FromInner, handle_path, path_from_bytes, startup};
+use crate::{fmt, io, process};
+
+/// OS のノードのパス。このプロセスが起動の時に渡されたノードから取る。
+#[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
+pub fn system_path() -> io::Result<PathBuf> {
+    handle_path(startup().system).map(path_from_bytes)
+}
 
 /// `Command` の Nocturne の欄。
 #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]

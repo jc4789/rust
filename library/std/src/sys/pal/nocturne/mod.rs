@@ -212,7 +212,7 @@ pub fn duplicate_with(handle: libc::n_handle, access: u64) -> io::Result<OwnedHa
     Ok(unsafe { OwnedHandle::from_raw_handle(out) })
 }
 
-/// ストアのノード・ファイルの表示パス（問い `"path"`）。
+/// ストアのノード・ファイルの表示パス。名前の無いファイルと、ドライブ文字の無いボリュームの物は空。
 pub fn handle_path(handle: libc::n_handle) -> io::Result<Vec<u8>> {
     if handle <= 0 {
         return Err(error_code(libc::N_ERR_NO_HANDLE));
@@ -222,7 +222,25 @@ pub fn handle_path(handle: libc::n_handle) -> io::Result<Vec<u8>> {
         c_bytes(libc::N_STORE_QUERY_PATH),
         libc::N_STORE_PATH_SCHEMA,
     )?;
-    frame_slice_bytes(answer.frame(), place.path)
+    let path = frame_slice_bytes(answer.frame(), place.path)?;
+    if path.is_empty() && handle_type_name(handle)? != c_bytes(libc::N_TYPE_FILE) {
+        return volume_root_path(handle);
+    }
+    Ok(path)
+}
+
+/// ボリュームの根のパス：そのボリュームのドライブ文字と `:\`。根は名前を持たないので、問い `"path"` の答えは空。
+fn volume_root_path(root: libc::n_handle) -> io::Result<Vec<u8>> {
+    let (answer, volume) = query_frame::<libc::n_store_volume>(
+        root,
+        c_bytes(libc::N_STORE_QUERY_VOLUME),
+        libc::N_STORE_VOLUME_SCHEMA,
+    )?;
+    let mut path = frame_slice_bytes(answer.frame(), volume.letter)?;
+    if !path.is_empty() {
+        path.extend_from_slice(b":\\");
+    }
+    Ok(path)
 }
 
 /// `completion_queue` を作る。
@@ -569,16 +587,34 @@ pub fn lendable_nodes() -> impl Iterator<Item = libc::n_handle> {
         .filter(|&handle| handle != start.program && handle != start.system)
 }
 
+/// 起動の時に渡されたノードのうち、今の利用者のノード。
+pub fn user_node() -> Option<libc::n_handle> {
+    let mut accounts: *mut libc::n_account = ptr::null_mut();
+    let this_user = n_text(c_bytes(libc::N_ACCOUNTS_QUERY_SELF));
+    let bytes = size_of::<libc::n_account>() as u64;
+    if unsafe { libc::n_accounts_query(0, this_user, bytes, &mut accounts) } < 1 {
+        return None;
+    }
+    // SAFETY: n_accounts_query は、返した件数の並びを n_alloc の塊に書く。
+    let user = unsafe { *accounts };
+    unsafe { libc::n_free(accounts.cast()) };
+    attached_handles().iter().copied().find(|&handle| {
+        query_record::<libc::n_store_info>(handle, c_bytes(libc::N_STORE_QUERY_INFO), libc::N_STORE_INFO_SCHEMA)
+            .is_ok_and(|node| (node.volume_id, node.node_id) == (user.volume_id, user.node_id))
+    })
+}
+
 /// 作業ディレクトリー。
 static CWD: Mutex<Option<Arc<Base>>> = Mutex::new(None);
 
+/// 起動の時の作業ディレクトリー。渡されなければ、プログラムのノード。
 fn first_cwd() -> Base {
     let start = startup();
+    let program = program_path().unwrap_or_default();
     let given = startup_info().cwd.as_ref();
     let path = given
-        .and_then(|(path, _)| normalize_path_bytes(path, b"C:\\").ok())
-        .or_else(|| program_path().ok())
-        .unwrap_or_else(|| b"C:\\".to_vec());
+        .and_then(|(path, _)| normalize_path_bytes(path, &program).ok())
+        .unwrap_or(program);
     let handle = given.map_or(start.program, |&(_, folder)| folder);
     Base { handle, path, access: handle_access(handle).unwrap_or(0), _owned: None }
 }
@@ -590,7 +626,8 @@ fn cwd() -> Arc<Base> {
 
 /// 現在の作業ディレクトリーの完全パス。
 pub fn cwd_bytes() -> io::Result<Vec<u8>> {
-    Ok(cwd().path.clone())
+    let path = cwd().path.clone();
+    if path.is_empty() { Err(error_code(libc::N_ERR_NOT_FOUND)) } else { Ok(path) }
 }
 
 /// 作業ディレクトリーを変更する。ノードが開けることと、ファイルでないことを確かめる。
@@ -627,13 +664,16 @@ fn is_sep(b: u8) -> bool {
     b == b'\\' || b == b'/'
 }
 
-/// `input` を `base`（`X:\...`）の上で字句正規化し、完全パス `X:\a\b` にする。
+/// `input` を `base`（`X:\...`）の上で字句正規化し、完全パス `X:\a\b` にする。`base` が空なら、`input` はドライブ文字を持つこと。
 pub fn normalize_path_bytes(input: &[u8], base: &[u8]) -> io::Result<Vec<u8>> {
     if input.is_empty() || input.contains(&0) {
         return Err(error_code(libc::N_ERR_INVALID));
     }
-    let (base_drive, base_rest) = split_drive(base).unwrap_or((b'C', b"\\"));
-    let (drive, rooted, tail) = match split_drive(input) {
+    let own = split_drive(input);
+    let (base_drive, base_rest) = split_drive(base)
+        .or(own.map(|(drive, _)| (drive, b"\\".as_slice())))
+        .ok_or_else(|| error_code(libc::N_ERR_NOT_FOUND))?;
+    let (drive, rooted, tail) = match own {
         Some((d, rest)) => {
             if let Some(&first) = rest.first() {
                 if is_sep(first) {
@@ -698,8 +738,7 @@ pub fn normalize_path_bytes(input: &[u8], base: &[u8]) -> io::Result<Vec<u8>> {
 
 /// `path` を完全パス（`X:\...`）へ正規化する。
 pub fn complete_path(path: &Path) -> io::Result<Vec<u8>> {
-    let base = cwd_bytes()?;
-    normalize_path_bytes(path.as_os_str().as_encoded_bytes(), &base)
+    normalize_path_bytes(path.as_os_str().as_encoded_bytes(), &cwd().path)
 }
 
 /// `path` を完全な形にして `f` を呼ぶ。

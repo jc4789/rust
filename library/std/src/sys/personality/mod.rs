@@ -10,6 +10,7 @@
 //! Additionally, ARM EHABI uses the personality function when generating
 //! backtraces.
 
+#[cfg(not(target_os = "nocturne"))]
 mod dwarf;
 
 #[cfg(not(any(test, doctest)))]
