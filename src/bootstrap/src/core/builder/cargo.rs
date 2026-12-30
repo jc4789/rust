@@ -594,6 +594,11 @@ impl From<Cargo> for BootstrapCommand {
             cargo.command.env("RUSTC_ALLOW_FEATURES", cargo.allow_features);
         }
 
+        #[cfg(target_os = "nocturne")]
+        t!(shim_utils::leave_shim_values(
+            cargo.command.get_envs().filter_map(|(name, value)| Some((name, value?)))
+        ));
+
         cargo.command
     }
 }

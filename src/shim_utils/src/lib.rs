@@ -8,9 +8,13 @@
 
 mod arg_file_command;
 mod shared_helpers;
+#[cfg(target_os = "nocturne")]
+mod shim_values;
 
 pub use crate::arg_file_command::ArgFileCommand;
 pub use crate::shared_helpers::{
     collect_args, dylib_path, dylib_path_var, exe, maybe_dump, parse_rustc_stage,
     parse_rustc_verbose, parse_value_from_args,
 };
+#[cfg(target_os = "nocturne")]
+pub use crate::shim_values::{leave_shim_values, take_shim_values};

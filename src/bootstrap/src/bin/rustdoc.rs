@@ -11,6 +11,10 @@ use shim_utils::{
 };
 
 fn main() {
+    // SAFETY: スレッドはまだ一つしか無い。
+    #[cfg(target_os = "nocturne")]
+    unsafe { shim_utils::take_shim_values() }.expect("could not read the values bootstrap left");
+
     let args = collect_args();
 
     let stage = parse_rustc_stage();

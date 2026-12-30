@@ -29,6 +29,10 @@ use shim_utils::{
 mod proc_macro_deps;
 
 fn main() {
+    // SAFETY: スレッドはまだ一つしか無い。
+    #[cfg(target_os = "nocturne")]
+    unsafe { shim_utils::take_shim_values() }.expect("could not read the values bootstrap left");
+
     let orig_args = collect_args();
     let mut args = orig_args.clone();
 
