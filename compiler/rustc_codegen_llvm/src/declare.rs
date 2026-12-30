@@ -220,7 +220,7 @@ impl<'ll, 'tcx> CodegenCx<'ll, 'tcx> {
         }
 
         if self.tcx.sess.target.forward_cfi {
-            if let Some(id) = crate::nos::forward_cfi_id(self, fn_abi, instance, attrs.as_deref()) {
+            if let Some(id) = crate::nos::forward_cfi_id(self, fn_abi, attrs.as_deref()) {
                 self.set_kcfi_type_metadata(llfn, id);
             }
         } else if self.tcx.sess.is_sanitizer_kcfi_enabled() {

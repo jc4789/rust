@@ -38,6 +38,10 @@ mod tests;
 /// and prevent inspection of linker output in case of errors, which we occasionally do.
 /// This should be acceptable because other messages from rustc are in English anyway,
 /// and may also be desirable to improve searchability of the linker diagnostics.
+#[cfg(target_os = "nocturne")]
+pub(crate) fn disable_localization(_: &mut Command) {}
+
+#[cfg(not(target_os = "nocturne"))]
 pub(crate) fn disable_localization(linker: &mut Command) {
     // No harm in setting both env vars simultaneously.
     // Unix-style linkers.
@@ -135,7 +139,9 @@ pub(crate) fn get_linker<'a>(
     if !msvc_changed_path && let Some(path) = env::var_os("PATH") {
         new_path.extend(env::split_paths(&path));
     }
-    cmd.env("PATH", env::join_paths(new_path).unwrap());
+    if cfg!(not(target_os = "nocturne")) {
+        cmd.env("PATH", env::join_paths(new_path).unwrap());
+    }
 
     // FIXME: Move `/LIBPATH` addition for uwp targets from the linker construction
     // to the linker args construction.

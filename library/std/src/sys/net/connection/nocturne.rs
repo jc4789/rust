@@ -174,17 +174,17 @@ fn tcp_status(h: libc::n_handle) -> io::Result<libc::n_net_tcp_status> {
     Ok(st)
 }
 
-/// 受けの輪の、このプロセスの写し。写しは輪の 2 倍で、後ろの半分は前の半分と同じページなので、折り返しをまたぐ物も一続きに読める。
+/// 受信リングの、このプロセスのマッピング。大きさはリングの 2 倍で、後半は前半と同じページなので、折り返しをまたぐデータも連続して読める。
 struct Ring {
     view: *const u8,
     bytes: u64,
 }
 
-// SAFETY: 写しは読むだけで、どのスレッドからも同じ物が読める。
+// SAFETY: マッピングは読み取り専用で、どのスレッドからも同じ内容が読める。
 unsafe impl Send for Ring {}
 
 impl Ring {
-    /// 輪の位置 `position` のバイトの番地。
+    /// リングの位置 `position` のバイトのアドレス。
     fn at(&self, position: u64) -> *const u8 {
         self.view.wrapping_add((position % self.bytes) as usize)
     }
@@ -197,7 +197,7 @@ impl Drop for Ring {
 }
 
 struct Connection {
-    /// 受けの輪の写し。`peek` が初めて使う時に作る。受けた物を取り出す者と、写しから読む者は、この錠を持つ。
+    /// 受信リングのマッピング。`peek` を初めて使う時に作る。データを取り出す側と、マッピングから読む側は、このロックを取る。
     ring: Mutex<Option<Ring>>,
     id: RawHandle,
     read_timeout: Timeout,
@@ -257,7 +257,7 @@ impl Connection {
         call(self.id, op, args)
     }
 
-    /// 受けの輪の写しを `ring` に用意し、まだ取り出していない物の始まりの位置を返す。
+    /// 受信リングのマッピングを `ring` に用意し、まだ取り出していないデータの先頭の位置を返す。
     fn map_ring<'a>(&self, ring: &'a mut Option<Ring>) -> Result<(&'a Ring, u64), libc::n_result> {
         let mut now = libc::n_net_ring::default();
         let mut req = libc::n_net_ring_map { bytes: 0, out: &mut now };
@@ -292,7 +292,7 @@ impl Connection {
             return readable;
         }
         let n = buf.len().min(readable as usize);
-        // SAFETY: position から readable バイトは読め、取り出す者は錠を待つので、上書きされない。
+        // SAFETY: position から readable バイトは読め、取り出す側はロックを待つので、上書きされない。
         unsafe { ptr::copy_nonoverlapping(ring.at(position), buf.as_mut_ptr(), n) };
         n as libc::n_result
     }
@@ -760,7 +760,7 @@ impl UdpSocket {
                     return readable;
                 }
                 const HEAD: u64 = size_of::<libc::n_net_ring_datagram>() as u64;
-                // SAFETY: position には記録の頭があり、頭は N_NET_RING_ALIGN に揃う。取り出す者は錠を待つので、上書きされない。
+                // SAFETY: position にはレコードのヘッダーがあり、N_NET_RING_ALIGN に揃う。取り出す側はロックを待つので、上書きされない。
                 let head = unsafe { ring.at(position).cast::<libc::n_net_ring_datagram>().read() };
                 sender = self.sender(head.reason, &head.from);
                 if sender.is_some() {
@@ -973,7 +973,7 @@ impl Drop for Lookup {
     }
 }
 
-/// 名前を住所へ（A と AAAA。数字の住所と localhost も `n_net_lookup` が答える）。
+/// 名前をアドレスに解決する（A と AAAA。数字のアドレスと localhost も `n_net_lookup` が答える）。
 pub fn lookup_host(host: &str, port: u16) -> io::Result<LookupHost> {
     let cq = create_cq()?;
     let mut task: *mut libc::n_net_task = ptr::null_mut();

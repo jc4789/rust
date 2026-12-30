@@ -761,9 +761,8 @@ impl Session {
         self.opts.unstable_opts.sanitizer_kcfi_arity == Some(true)
     }
 
-    /// KCFI：`-Zsanitizer=kcfi`、または前向きの CFI を ABI に持つ target。
     pub fn is_sanitizer_kcfi_enabled(&self) -> bool {
-        self.sanitizers().contains(SanitizerSet::KCFI) || self.target.forward_cfi
+        self.sanitizers().contains(SanitizerSet::KCFI)
     }
 
     pub fn is_split_lto_unit_enabled(&self) -> bool {
@@ -1655,12 +1654,8 @@ fn validate_commandline_args_with_session_available(sess: &Session) {
         sess.dcx().emit_err(diagnostics::SanitizerCfiRequiresLto);
     }
 
-    // KCFI requires panic=abort。前向きの CFI を ABI に持つ target は除く：その LLVM のバックエンドは、巻き戻しの道の
-    // 間接の呼び出しも照らす。
-    if sess.is_sanitizer_kcfi_enabled()
-        && sess.panic_strategy().unwinds()
-        && !sess.target.forward_cfi
-    {
+    // KCFI requires panic=abort.
+    if sess.is_sanitizer_kcfi_enabled() && sess.panic_strategy().unwinds() {
         sess.dcx().emit_err(diagnostics::SanitizerKcfiRequiresPanicAbort);
     }
 

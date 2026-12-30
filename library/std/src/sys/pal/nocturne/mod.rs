@@ -288,8 +288,8 @@ pub fn path_from_bytes(bytes: Vec<u8>) -> PathBuf {
 pub struct StartupInfo {
     /// 引数。先頭は、このプログラムのファイル。
     pub args: Vec<Vec<u8>>,
-    /// 環境変数。起こしたのが Rust のプロセスの時だけある（`Extra`）。
-    pub env: Vec<(Vec<u8>, Vec<u8>)>,
+    /// 名前付きの値（`Command::env`）。起動した側が、このプロセスのために明示した物だけ。
+    pub values: Vec<(Vec<u8>, Vec<u8>)>,
     /// 作業ディレクトリーのパスとノード。
     pub cwd: Option<(Vec<u8>, libc::n_handle)>,
     /// コマンドの入力のチャンネル。
@@ -298,60 +298,8 @@ pub struct StartupInfo {
     pub output: libc::n_handle,
     /// ボリュームの根。
     pub volume: libc::n_handle,
-    /// `CommandExt::pass_handle` で渡された `(番号, ハンドル)`。
-    pub passed: Vec<(u32, libc::n_handle)>,
-}
-
-/// Rust のプロセスが起こす時に、コマンドの起動のフレーム（`N_COMMAND_START_SCHEMA`）の中身の最後に置く続き：環境変数と、番号で
-/// 渡すハンドル。フレームのどのフィールドも指さない部分なので、Rust でないプログラムは読まない。
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub struct Extra {
-    /// 0 の byte で終わる `名前=値` の並び。
-    pub environment: libc::n_frame_slice,
-    /// `[u64; 2]` の並び：`(番号, 1 から数えた添付の番号)`。
-    pub passed: libc::n_frame_slice,
-    pub mark: [u64; 2],
-}
-
-pub const EXTRA_MARK: [u64; 2] = [0x7374_645f_6c61_756e, 0x6368_5f76_325f_6e6f];
-
-/// `frame`（`n_frame_fits` に合うこと）の中身の最後の `Extra`。
-fn frame_extra(frame: *const libc::n_frame) -> Option<Extra> {
-    let payload = unsafe { (*frame).payload_bytes } as usize;
-    if payload < size_of::<libc::n_command_start>() + size_of::<Extra>() {
-        return None;
-    }
-    // SAFETY: 中身の payload byte の全部がフレームの中にあり、その最後の size_of::<Extra>() を読む。
-    let extra = unsafe {
-        let last = libc::n_frame_payload(frame).cast::<u8>().add(payload - size_of::<Extra>());
-        last.cast::<Extra>().read_unaligned()
-    };
-    (extra.mark == EXTRA_MARK).then_some(extra)
-}
-
-fn split_nul_items(data: &[u8]) -> Vec<Vec<u8>> {
-    let mut out = Vec::new();
-    let mut start = 0usize;
-    while start < data.len() {
-        let end = data[start..].iter().position(|&b| b == 0).map_or(data.len(), |p| start + p);
-        out.push(data[start..end].to_vec());
-        start = end + 1;
-    }
-    out
-}
-
-fn parse_env_items(data: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
-    let mut out = Vec::new();
-    for item in split_nul_items(data) {
-        if item.is_empty() {
-            continue;
-        }
-        if let Some(pos) = item[1..].iter().position(|&b| b == b'=').map(|p| p + 1) {
-            out.push((item[..pos].to_vec(), item[pos + 1..].to_vec()));
-        }
-    }
-    out
+    /// 名前付きのハンドル（`CommandExt::attach`）。
+    pub handles: Vec<(Vec<u8>, libc::n_handle)>,
 }
 
 /// 起動のフレームに添付されたハンドルの全部。
@@ -370,8 +318,9 @@ fn attached(number: u64) -> libc::n_handle {
     attached_handles().get(index).copied().unwrap_or(0)
 }
 
-/// コマンドの型付きの引数を、文字の引数に並べる。ファイルとノードは、表示のパス。
-fn command_args(frame: *const libc::n_frame, list: libc::n_frame_slice, args: &mut Vec<Vec<u8>>) {
+/// コマンドの型付きの引数を読む。名前付きのテキストは値、ハンドルを持つフラグは名前付きのハンドルで、ほかは文字列の引数になる。
+/// ファイルとノードの引数は、表示用のパスにする。
+fn command_args(frame: *const libc::n_frame, list: libc::n_frame_slice, info: &mut StartupInfo) {
     let items = unsafe {
         libc::n_frame_array(frame, list, size_of::<libc::n_command_arg>() as u64)
     };
@@ -385,15 +334,23 @@ fn command_args(frame: *const libc::n_frame, list: libc::n_frame_slice, args: &m
     for item in items {
         let name = frame_slice_bytes(frame, item.name).unwrap_or_default();
         let text = frame_slice_bytes(frame, item.text).unwrap_or_default();
+        if item.kind == libc::N_COMMAND_ARG_TEXT && !name.is_empty() {
+            info.values.push((name, text));
+            continue;
+        }
+        if item.kind == libc::N_COMMAND_ARG_FLAG && item.handle != 0 {
+            info.handles.push((name, attached(item.handle)));
+            continue;
+        }
         if !name.is_empty() {
-            args.push(name);
+            info.args.push(name);
         }
         if !text.is_empty() || item.kind == libc::N_COMMAND_ARG_TEXT {
-            args.push(text);
+            info.args.push(text);
         } else if item.kind == libc::N_COMMAND_ARG_NUMBER {
-            args.push(crate::format!("{}", item.number).into_bytes());
+            info.args.push(crate::format!("{}", item.number).into_bytes());
         } else if let Ok(path) = handle_path(attached(item.handle)) {
-            args.push(path);
+            info.args.push(path);
         }
     }
 }
@@ -402,12 +359,12 @@ fn parse_startup_info() -> StartupInfo {
     let start = startup();
     let mut info = StartupInfo {
         args: vec![program_file_path().unwrap_or_default()],
-        env: Vec::new(),
+        values: Vec::new(),
         cwd: None,
         input: 0,
         output: 0,
         volume: 0,
-        passed: Vec::new(),
+        handles: Vec::new(),
     };
     let (frame, bytes) = (start.frame, start.frame_bytes);
     if frame.is_null() || !unsafe { libc::n_frame_fits(frame, bytes) } {
@@ -416,7 +373,7 @@ fn parse_startup_info() -> StartupInfo {
     if let Ok(command) =
         frame_record::<libc::n_command_start>(frame, bytes, libc::N_COMMAND_START_SCHEMA)
     {
-        command_args(frame, command.args, &mut info.args);
+        command_args(frame, command.args, &mut info);
         let folder = attached(command.cwd);
         let path = frame_slice_bytes(frame, command.cwd_path).unwrap_or_default();
         let path = if path.is_empty() { handle_path(folder).unwrap_or_default() } else { path };
@@ -424,19 +381,6 @@ fn parse_startup_info() -> StartupInfo {
         info.input = attached(command.in_);
         info.output = attached(command.out);
         info.volume = attached(command.volume);
-        if let Some(extra) = frame_extra(frame) {
-            info.env = parse_env_items(&frame_slice_bytes(frame, extra.environment).unwrap_or_default());
-            let pairs = unsafe {
-                libc::n_frame_array(frame, extra.passed, size_of::<[u64; 2]>() as u64)
-            };
-            if !pairs.is_null() {
-                // SAFETY: n_frame_array は、count 件がフレームの中にあることを確かめる。
-                let pairs = unsafe {
-                    crate::slice::from_raw_parts(pairs.cast::<[u64; 2]>(), extra.passed.count as usize)
-                };
-                info.passed = pairs.iter().map(|&[number, at]| (number as u32, attached(at))).collect();
-            }
-        }
     } else if let Ok(p) =
         frame_record::<libc::n_program_action>(frame, bytes, libc::N_PROGRAM_ACTION_SCHEMA)
     {
@@ -470,12 +414,13 @@ pub fn startup_info() -> &'static StartupInfo {
     INFO.get_or_init(parse_startup_info)
 }
 
-/// 起動の時に番号 `number` で渡されたハンドル。
-pub fn passed_handle(number: u32) -> Option<libc::n_handle> {
-    startup_info().passed.iter().find(|&&(n, handle)| n == number && handle > 0).map(|&(_, handle)| handle)
+/// 起動した側が、名前 `name` を付けて渡したハンドル。
+pub fn attached_handle(name: &str) -> Option<libc::n_handle> {
+    let mut handles = startup_info().handles.iter();
+    handles.find(|(given, handle)| given == name.as_bytes() && *handle > 0).map(|&(_, handle)| handle)
 }
 
-/// 走らせているプログラムのファイルのパス：プログラムのノードと、その中の、このコードを写したファイル。
+/// 走らせているプログラムのファイルのパス：プログラムのノードと、その中の、このコードをマップしたファイル。
 pub fn program_file_path() -> io::Result<Vec<u8>> {
     let code = program_file_path as fn() -> io::Result<Vec<u8>>;
     let name = program_file(code as usize as u64)?;
@@ -492,7 +437,7 @@ pub fn program_path() -> io::Result<Vec<u8>> {
     handle_path(startup().program)
 }
 
-/// 起動したプログラムのノードが直に持つファイルのうち、番地 `address` のコードを写した物の名前。
+/// 起動したプログラムのノードが直に持つファイルのうち、アドレス `address` のコードをマップしたファイルの名前。
 fn program_file(address: u64) -> io::Result<Vec<u8>> {
     let image = image_at(address)?;
     let program = startup().program;
@@ -520,7 +465,7 @@ fn program_file(address: u64) -> io::Result<Vec<u8>> {
     found.ok_or_else(|| error_code(libc::N_ERR_NOT_FOUND))
 }
 
-/// このプロセスに写したイメージのうち、番地 `address` を含む物。
+/// このプロセスにマップしたイメージのうち、アドレス `address` を含むもの。
 fn image_at(address: u64) -> io::Result<libc::n_process_image> {
     let mut frame: *mut libc::n_frame = ptr::null_mut();
     let mut bytes = 0u64;
@@ -577,7 +522,7 @@ fn given_bases() -> &'static [Base] {
     })
 }
 
-/// 起動の時に借りたノードとファイルのうち、子のプロセスに貸せる物。
+/// 起動の時に渡されたノードとファイルのうち、子のプロセスに渡せるもの。
 pub fn lendable_nodes() -> impl Iterator<Item = libc::n_handle> {
     let start = startup();
     given_bases()

@@ -2,7 +2,7 @@
 //!
 //! ノード、ファイル、チャンネル、プロセス、ソケットなどは全部ハンドル（`n_handle`、64 bit。0 は「無い」）で、
 //! `n_handle_close` で閉じる。同じハンドルの複製は `n_handle_duplicate`。子のプロセスへは起動のフレームの添付
-//! （`CommandExt::pass_handle`）で渡す。
+//! （`CommandExt::attach`）で渡す。
 
 #![stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
 #![deny(unsafe_op_in_unsafe_fn)]

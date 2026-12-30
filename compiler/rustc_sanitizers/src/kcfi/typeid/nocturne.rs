@@ -1,28 +1,109 @@
 //! フォワード CFI の関数の型の文字列。識別子（文字列の BLAKE3）は LLVM が作る。
 //!
 //! C の呼び出し規約の関数は、同じ呼び出し規約の C の宣言に直してから、`N!` の型の符号で書く。C と C++ の同じ宣言と同じ文字列に
-//! なるので、C の関数ポインターで Rust の関数を呼び出せ、その逆もできる。Rust の呼び出し規約の関数の型番号は、まだ無い。
+//! なるので、C の関数ポインターで Rust の関数を呼び出せ、その逆もできる。
+//!
+//! Rust の呼び出し規約の関数は Rust からだけ呼び出される。その型は、値の渡し方だけで書く（`RustFunction`）。呼び出す側は、関数ポインター
+//! でも `dyn` の値でも、同じ渡し方で引数を置くので、どちらから呼び出しても同じ文字列になる。
 
 use rustc_abi::{BackendRepr, CanonAbi, Primitive, X86Call};
 use rustc_data_structures::fx::FxHashMap;
 use rustc_middle::ty::print::with_no_trimmed_paths;
-use rustc_middle::ty::{self, FloatTy, Instance, Ty, TyCtxt, TypingEnv};
-use rustc_span::{bug, sym};
+use rustc_middle::ty::{self, FloatTy, Ty, TyCtxt, TypeFoldable, TypeFolder, TypingEnv};
+use rustc_span::sym;
 use rustc_target::callconv::{ArgAbi, FnAbi};
 
-/// 関数の型の文字列。識別子を持たない関数（UEFI のファームウェアの呼び方）は `None`。`wide` は、関数の型の後ろに印 `w`
-/// を付けるか（広い形のコードの、広い形で渡る値を持つ関数）。
+/// 関数の型の文字列。識別子を持たない関数（UEFI のファームウェアの呼び出し規約）は `None`。`wide` は、C の関数の型の後ろに `w` を
+/// 付けるか（ベクターを広い形で渡すコード）。
 pub fn function_type<'tcx>(
     tcx: TyCtxt<'tcx>,
     fn_abi: &FnAbi<'tcx, Ty<'tcx>>,
-    instance: Option<Instance<'tcx>>,
     wide: bool,
 ) -> Option<String> {
     match fn_abi.conv {
         CanonAbi::X86(X86Call::Win64) => None,
         CanonAbi::C => Some(Encoder::new(tcx).function(fn_abi, wide)),
-        _ => bug!("Nocturne の Rust の関数の型番号は、まだ無い：{instance:?}"),
+        _ => Some(RustFunction { tcx }.write(fn_abi)),
     }
+}
+
+/// Rust の呼び出し規約の関数の型：`rust(` 引数 `)->` 結果。
+///
+/// - レジスターの値一つか二つで渡る値は、その値の種類で書く。整数は幅と符号、浮動小数は幅、ポインターは `*void`。ポインターの先の
+///   型は、呼び出す側が知らないことがある（`dyn` の値）ので書かない。
+/// - ほかの値は、型の識別（`type_id_hash`。どの crate から見ても同じ値）で書く。`repr(transparent)` の型は中の値の型にする。
+///   ライフタイムだけが違う型の関数は、互いのポインターで呼び出せるので、ライフタイムは全部消す（`WithoutLifetimes`）。
+/// - 大きさの無い値は渡らないので書かない。
+struct RustFunction<'tcx> {
+    tcx: TyCtxt<'tcx>,
+}
+
+impl<'tcx> RustFunction<'tcx> {
+    fn write(&self, fn_abi: &FnAbi<'tcx, Ty<'tcx>>) -> String {
+        let passed = fn_abi.args.iter().filter(|arg| !arg.is_ignore());
+        let arguments: Vec<String> = passed.map(|arg| self.value(arg)).collect();
+        let result = if fn_abi.ret.is_ignore() { "void".to_string() } else { self.value(&fn_abi.ret) };
+        format!("rust({})->{result}", arguments.join(","))
+    }
+
+    fn value(&self, value: &ArgAbi<'tcx, Ty<'tcx>>) -> String {
+        match value.layout.backend_repr {
+            BackendRepr::Scalar(one) => register_value(one.primitive()),
+            BackendRepr::ScalarPair { a, b, .. } => {
+                format!("{}+{}", register_value(a.primitive()), register_value(b.primitive()))
+            }
+            _ => {
+                let ty = without_wrappers(self.tcx, value.layout.ty).fold_with(&mut WithoutLifetimes { tcx: self.tcx });
+                format!("t({:032x})", self.tcx.type_id_hash(ty))
+            }
+        }
+    }
+}
+
+/// 型の中のライフタイムを、`for<'a>` が束縛する物も含めて全部消す。
+struct WithoutLifetimes<'tcx> {
+    tcx: TyCtxt<'tcx>,
+}
+
+impl<'tcx> TypeFolder<TyCtxt<'tcx>> for WithoutLifetimes<'tcx> {
+    fn cx(&self) -> TyCtxt<'tcx> {
+        self.tcx
+    }
+
+    fn fold_binder<T: TypeFoldable<TyCtxt<'tcx>>>(&mut self, value: ty::Binder<'tcx, T>) -> ty::Binder<'tcx, T> {
+        ty::Binder::dummy(value.skip_binder().fold_with(self))
+    }
+
+    fn fold_region(&mut self, _: ty::Region<'tcx>) -> ty::Region<'tcx> {
+        self.tcx.lifetimes.re_erased
+    }
+}
+
+/// レジスター一つの値の種類。
+fn register_value(primitive: Primitive) -> String {
+    match primitive {
+        Primitive::Int(integer, signed) => format!("{}{}", if signed { 'i' } else { 'u' }, integer.size().bits()),
+        Primitive::Float(float) => format!("f{}", float.size().bits()),
+        Primitive::Pointer(_) => "*void".to_string(),
+    }
+}
+
+/// `repr(transparent)` の包みを全部外した型。
+fn without_wrappers<'tcx>(tcx: TyCtxt<'tcx>, mut ty: Ty<'tcx>) -> Ty<'tcx> {
+    while let ty::Adt(adt, args) = *ty.kind()
+        && adt.repr().transparent()
+        && let Some(value) = transparent_value(tcx, adt, args)
+    {
+        ty = value;
+    }
+    ty
+}
+
+/// `repr(transparent)` の型 `adt` の、大きさのある一つの値の型。全部の値に大きさが無ければ `None`。
+fn transparent_value<'tcx>(tcx: TyCtxt<'tcx>, adt: ty::AdtDef<'tcx>, args: ty::GenericArgs<'tcx>) -> Option<Ty<'tcx>> {
+    let env = TypingEnv::fully_monomorphized();
+    let sized = |ty: &Ty<'tcx>| !tcx.layout_of(env.as_query_input(*ty)).is_ok_and(|layout| layout.is_zst());
+    adt.all_fields().map(|field| tcx.normalize_erasing_regions(env, field.ty(tcx, args))).find(sized)
 }
 
 /// Rust の型を直した C の型。
@@ -194,23 +275,10 @@ impl<'tcx> Encoder<'tcx> {
                     _ => self.rust_named(ty),
                 }
             }
-            ty::Adt(adt, args) if adt.repr().transparent() => {
-                let field = adt
-                    .non_enum_variant()
-                    .fields
-                    .iter()
-                    .map(|field| {
-                        self.tcx.normalize_erasing_regions(
-                            TypingEnv::fully_monomorphized(),
-                            field.ty(self.tcx, args),
-                        )
-                    })
-                    .find(|&field| !self.is_zst(field));
-                match field {
-                    Some(field) => self.c_type(field),
-                    None => CType::Basic("void"),
-                }
-            }
+            ty::Adt(adt, args) if adt.repr().transparent() => match transparent_value(self.tcx, adt, args) {
+                Some(value) => self.c_type(value),
+                None => CType::Basic("void"),
+            },
             ty::Adt(..) if ty.is_simd() => {
                 let (count, element) = ty.simd_size_and_type(self.tcx);
                 CType::Vector(count, Box::new(self.c_type(element)))

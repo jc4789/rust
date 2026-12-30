@@ -1,10 +1,10 @@
 //! プロセスの起動：`n_process_launch` と、OS のコマンドの起動のフレーム（`N_COMMAND_START_SCHEMA`）。
 //!
 //! fork と exec は無い。子は、型付きの引数、作業ディレクトリーのノード、入力と出力のチャンネルを受けるので、どの言語の
-//! プログラムも起こせる。触れてよいノードは、このプロセスが起動の時に借りた物を、同じ権利で貸す。環境変数と、番号で渡す
-//! ハンドルは、Rust のプロセスだけが読む続き（`Extra`）で渡す。
+//! プログラムも起こせる。触れてよいノードは、このプロセスが起動の時に渡されたものを、同じ権利で渡す。`env` の値と `attach` の
+//! ハンドルは、名前付きの引数で渡す。どちらも、明示した物だけが渡り、このプロセスの値は引き継がれない。
 //!
-//! 子の出力のチャンネルは一つで、標準エラーの文字は旗で分かる。標準出力と標準エラーの行き先が親の同じ流れでない時は、
+//! 子の出力のチャンネルは一つで、標準エラーの文字はフラグで分かる。標準出力と標準エラーの行き先が親の同じ流れでない時は、
 //! 中継のスレッドが分ける。終わりはプロセスのハンドルを見張り（`N_PROCESS_ENDED`）、問い `"end"` で読む。
 
 use super::env::{CommandEnv, CommandEnvs, CommandResolvedEnvs};
@@ -22,8 +22,8 @@ use crate::sys::fs::File;
 use crate::sys::pal::stream::{Standard, Stream};
 use crate::sys::stdio::{Stderr, Stdout};
 use crate::sys::pal::{
-    EXTRA_MARK, Extra, align_up_8, c_bytes, complete_path, create_cq, cvt, cwd_bytes,
-    duplicate_with, failed_with, handle_access, handle_type_name, lendable_nodes, n_text,
+    align_up_8, c_bytes, complete_path, create_cq, cvt, cwd_bytes,
+    duplicate_with, error_code, failed_with, handle_access, handle_type_name, lendable_nodes, n_text,
     open_folder, open_store, program_path, query_record, resolve_parent, startup, startup_info,
 };
 use crate::sys::pipe::{Pipe, pipe};
@@ -40,8 +40,8 @@ pub struct Command {
     stdin: Option<Stdio>,
     stdout: Option<Stdio>,
     stderr: Option<Stdio>,
-    /// 子の番号（0 から上）と、このプロセスのハンドル。
-    passed: Vec<(u32, RawHandle)>,
+    /// 名前と、このプロセスのハンドル。
+    handles: Vec<(String, RawHandle)>,
 }
 
 pub enum Stdio {
@@ -69,7 +69,7 @@ impl Command {
             stdin: None,
             stdout: None,
             stderr: None,
-            passed: Vec::new(),
+            handles: Vec::new(),
         }
     }
 
@@ -97,17 +97,15 @@ impl Command {
         self.stderr = Some(stderr);
     }
 
-    /// `CommandExt::pass_handle`：子の番号 `number` に、このプロセスのハンドル `handle` を渡す。
-    pub fn pass_handle(&mut self, number: u32, handle: RawHandle) {
-        self.passed.retain(|&(n, _)| n != number);
-        self.passed.push((number, handle));
+    /// `CommandExt::attach`：ハンドル `handle` を、名前 `name` を付けて渡す。
+    pub fn attach(&mut self, name: &str, handle: RawHandle) {
+        self.handles.retain(|(given, _)| given != name);
+        self.handles.push((name.into(), handle));
     }
 
-    /// `CommandExt::pass_handle_next`：まだ渡していない一番小さい番号（0 から上）に渡す。
-    pub fn pass_handle_next(&mut self, handle: RawHandle) -> u32 {
-        let number = (0..).find(|n| self.passed.iter().all(|&(m, _)| m != *n)).unwrap();
-        self.passed.push((number, handle));
-        number
+    /// 子に渡す、名前付きの値。
+    fn values(&self) -> impl Iterator<Item = (&OsStr, &OsStr)> {
+        self.env.iter().filter_map(|(name, value)| Some((name, value?)))
     }
 
     pub fn get_program(&self) -> &OsStr {
@@ -129,7 +127,7 @@ impl Command {
     }
 
     pub fn get_resolved_envs(&self) -> CommandResolvedEnvs {
-        CommandResolvedEnvs::new(self.env.capture())
+        CommandResolvedEnvs::new(self.values().map(|(name, value)| (name.into(), value.into())).collect())
     }
 
     pub fn get_current_dir(&self) -> Option<&Path> {
@@ -206,13 +204,13 @@ impl Command {
         for node in lendable_nodes() {
             attach(node);
         }
-        // 引数がこのプログラムのノードの中を指すなら、読むだけの権利で貸す。
+        // 引数がこのプログラムのノードの中を指すなら、読み取りの権利だけで渡す。
         let own = self.own_node_for_child()?;
         if let Some(own) = &own {
             attach(own.as_raw_handle());
         }
-        let passed: Vec<[u64; 2]> =
-            self.passed.iter().map(|&(number, handle)| [number as u64, attach(handle)]).collect();
+        let named: Vec<(&[u8], u64)> =
+            self.handles.iter().map(|(name, handle)| (name.as_bytes(), attach(*handle))).collect();
 
         let mut frame = LaunchFrame::new();
         let mut items = Vec::with_capacity(self.args.len() - 1);
@@ -223,23 +221,27 @@ impl Command {
                 ..Default::default()
             });
         }
+        for (name, value) in self.values() {
+            if name.is_empty() {
+                return Err(error_code(libc::N_ERR_INVALID));
+            }
+            items.push(libc::n_command_arg {
+                kind: libc::N_COMMAND_ARG_TEXT,
+                name: frame.add(name.as_encoded_bytes()),
+                text: frame.add(value.as_encoded_bytes()),
+                ..Default::default()
+            });
+        }
+        for (name, handle) in named {
+            items.push(libc::n_command_arg {
+                kind: libc::N_COMMAND_ARG_FLAG,
+                name: frame.add(name),
+                handle,
+                ..Default::default()
+            });
+        }
         start.args = frame.add(&items);
         start.cwd_path = frame.add(&folder);
-        let mut environment = Vec::new();
-        for (name, value) in self.env.capture() {
-            let mut item = name.into_encoded_bytes();
-            item.push(b'=');
-            item.extend_from_slice(value.as_encoded_bytes());
-            push_item(&mut environment, &item)?;
-        }
-        if !environment.is_empty() || !passed.is_empty() {
-            let extra = Extra {
-                environment: frame.add(&environment),
-                passed: frame.add(&passed),
-                mark: EXTRA_MARK,
-            };
-            frame.add(&[extra]);
-        }
         let words = frame.finish(start);
 
         let relay = output.start()?;
@@ -327,16 +329,6 @@ impl LaunchFrame {
         }
         words
     }
-}
-
-/// `item` と 0 の byte を `list` に足す。項に 0 の byte があれば区切りと見分けられない。
-fn push_item(list: &mut Vec<u8>, item: &[u8]) -> io::Result<()> {
-    if item.contains(&0) {
-        return Err(io::const_error!(io::ErrorKind::InvalidInput, "nul byte found in provided data"));
-    }
-    list.extend_from_slice(item);
-    list.push(0);
-    Ok(())
 }
 
 /// 子の入力のチャンネル。

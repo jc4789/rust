@@ -16,41 +16,28 @@ pub fn system_path() -> io::Result<PathBuf> {
 /// `Command` の Nocturne の欄。
 #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
 pub impl(self) trait CommandExt {
-    /// 子のプロセスのハンドルの番号 `number`（0 から上）に、このプロセスのハンドル `handle` を渡す。
-    /// このプロセスのハンドルは開いたまま残る。
+    /// このプロセスのハンドル `handle` を、名前 `name` を付けて渡す。受けた側は `attached_handle` で取り出す。同じ名前を付け直すと、
+    /// 後の物だけが渡る。このプロセスのハンドルは開いたまま残る。
     ///
     /// # Safety
     ///
     /// `handle` は `spawn` まで開いたハンドルでなければならない。
     #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
-    unsafe fn pass_handle(&mut self, number: u32, handle: RawHandle) -> &mut process::Command;
-
-    /// 子のプロセスのハンドルの番号のうち、まだ渡していない一番小さいもの（0 から上）に、このプロセスの
-    /// ハンドル `handle` を渡し、その番号を返す。
-    ///
-    /// # Safety
-    ///
-    /// `handle` は `spawn` まで開いたハンドルでなければならない。
-    #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
-    unsafe fn pass_handle_next(&mut self, handle: RawHandle) -> u32;
+    unsafe fn attach(&mut self, name: &str, handle: RawHandle) -> &mut process::Command;
 }
 
 #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
 impl CommandExt for process::Command {
-    unsafe fn pass_handle(&mut self, number: u32, handle: RawHandle) -> &mut process::Command {
-        self.as_inner_mut().pass_handle(number, handle);
+    unsafe fn attach(&mut self, name: &str, handle: RawHandle) -> &mut process::Command {
+        self.as_inner_mut().attach(name, handle);
         self
-    }
-
-    unsafe fn pass_handle_next(&mut self, handle: RawHandle) -> u32 {
-        self.as_inner_mut().pass_handle_next(handle)
     }
 }
 
-/// このプロセスを起こした者が、番号 `number` で渡したハンドル（`CommandExt::pass_handle`）。プロセスの終わりまで開いている。
+/// 起動した側が、名前 `name` を付けて渡したハンドル（`CommandExt::attach`）。プロセスの終わりまで開いている。
 #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
-pub fn passed_handle(number: u32) -> Option<RawHandle> {
-    crate::sys::passed_handle(number)
+pub fn attached_handle(name: &str) -> Option<RawHandle> {
+    crate::sys::attached_handle(name)
 }
 
 /// プロセスの終わり方（問い `"end"` が返す `struct n_process_end`、docs/nocturne-native-abi.md §5）。

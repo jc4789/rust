@@ -5,7 +5,7 @@ use rustc_abi::CanonAbi;
 use rustc_codegen_ssa::back::symbol_export::exported_from_nos_image;
 use rustc_hir::def_id::DefId;
 use rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrs;
-use rustc_middle::ty::{Instance, Ty};
+use rustc_middle::ty::Ty;
 use rustc_sanitizers::kcfi::typeid::nocturne as forward_cfi;
 use rustc_span::Symbol;
 use rustc_target::callconv::FnAbi;
@@ -30,11 +30,10 @@ pub(crate) fn wide_code(cx: &CodegenCx<'_, '_>, attrs: Option<&CodegenFnAttrs>) 
 pub(crate) fn forward_cfi_id<'tcx>(
     cx: &CodegenCx<'_, 'tcx>,
     fn_abi: &FnAbi<'tcx, Ty<'tcx>>,
-    instance: Option<Instance<'tcx>>,
     attrs: Option<&CodegenFnAttrs>,
 ) -> Option<u64> {
     let wide = wide_code(cx, attrs) && abi::form_dependent(fn_abi);
-    forward_cfi::function_type(cx.tcx, fn_abi, instance, wide).map(|t| type_id(&t))
+    forward_cfi::function_type(cx.tcx, fn_abi, wide).map(|t| type_id(&t))
 }
 
 /// 関数の型の文字列 `function_type` の識別子。

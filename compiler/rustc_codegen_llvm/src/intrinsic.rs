@@ -30,7 +30,7 @@ use rustc_symbol_mangling::{
     mangle_internal_symbol, mangle_offload_export, symbol_name_for_instance_in_crate,
 };
 use rustc_target::callconv::PassMode;
-use rustc_target::spec::Arch;
+use rustc_target::spec::{Arch, Os};
 use tracing::debug;
 
 use crate::abi::FnAbiLlvmExt;
@@ -237,7 +237,8 @@ impl<'ll, 'tcx> IntrinsicCallBuilderMethods<'tcx> for Builder<'_, 'll, 'tcx> {
                 }
             }
             sym::catch_unwind if self.tcx.sess.target.os == Os::Nocturne => {
-                span_bug!(span, "Nocturne の例外の捕捉のコード生成は、まだ無い")
+                let [run, data, caught] = [&args[0], &args[1], &args[2]];
+                crate::nocturne::catch_unwind(self, run, data, caught)
             }
             sym::catch_unwind => catch_unwind_intrinsic(
                 self,

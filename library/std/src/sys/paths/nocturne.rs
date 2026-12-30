@@ -35,10 +35,11 @@ pub fn split_paths(unparsed: &OsStr) -> SplitPaths<'_> {
     }
 
     fn into_pathbuf(part: &[u8]) -> PathBuf {
-        PathBuf::from(OsStr::from_bytes(part))
+        // SAFETY: OsStr のバイトの列を、ASCII の区切りで分けた物。
+        PathBuf::from(unsafe { OsStr::from_encoded_bytes_unchecked(part) })
     }
 
-    unparsed.as_bytes().split(is_separator).map(into_pathbuf)
+    unparsed.as_encoded_bytes().split(is_separator).map(into_pathbuf)
 }
 
 pub type SplitPathsRef<'a> = iter::Map<
@@ -54,10 +55,11 @@ pub fn split_paths_ref(unparsed: &OsStr) -> Option<SplitPathsRef<'_>> {
         }
 
         fn into_path(part: &[u8]) -> &Path {
-            Path::new(OsStr::from_bytes(part))
+            // SAFETY: OsStr のバイトの列を、ASCII の区切りで分けた物。
+            Path::new(unsafe { OsStr::from_encoded_bytes_unchecked(part) })
         }
 
-        unparsed.as_bytes().split(is_separator).map(into_path)
+        unparsed.as_encoded_bytes().split(is_separator).map(into_path)
     }
 
     Some(split_paths_ref(unparsed))
@@ -94,7 +96,7 @@ impl fmt::Display for JoinPathsError {
 
 impl crate::error::Error for JoinPathsError {}
 
-/// 走らせているプログラムのファイルのパス：プログラムのノードと、その中の、このコードを写したファイル。
+/// 走らせているプログラムのファイルのパス：プログラムのノードと、その中の、このコードをマップしたファイル。
 pub fn current_exe() -> io::Result<PathBuf> {
     program_file_path().map(path_from_bytes)
 }

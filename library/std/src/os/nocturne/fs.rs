@@ -1,4 +1,4 @@
-//! ストアのノードとファイル：欄（`struct n_store_info`）と、ハンドル。
+//! ストアのノードとファイル：情報（`struct n_store_info`）と、ハンドル。
 
 #![stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
 
