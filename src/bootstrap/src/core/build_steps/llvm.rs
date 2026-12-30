@@ -154,8 +154,9 @@ pub fn prebuilt_llvm_output(builder: &Builder<'_>, target: TargetSelection) -> O
     if let Some(config) = builder.config.target_config.get(&target)
         && let Some(ref s) = config.llvm_config
     {
-        // We execute the llvm-config, and we can only do that on the host target
-        if target == builder.host_target {
+        // We execute the llvm-config, and we can only do that on the host target.
+        // Nocturne names its LLVM by a file of compiler arguments instead (rustc_llvm's build script).
+        if target == builder.host_target && !target.contains("nocturne") {
             check_llvm_version(builder, s);
         }
         let llvm_config = s.to_path_buf();

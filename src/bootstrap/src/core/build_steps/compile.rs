@@ -2595,10 +2595,14 @@ impl CommandLineStep for Assemble {
         let out_dir = builder.cargo_out(build_compiler, Mode::Rustc, host);
         let rustc = out_dir.join(exe("rustc-main", host));
         let bindir = sysroot.join("bin");
-        t!(fs::create_dir_all(bindir));
+        t!(fs::create_dir_all(&bindir));
         let compiler = builder.rustc(target_compiler);
         debug!(src = ?rustc, dst = ?compiler, "linking compiler binary itself");
         builder.copy_link(&rustc, &compiler, FileType::Executable);
+        // 起動するファイルは sysroot の外にある（Builder::rustc）。
+        if cfg!(target_os = "nocturne") {
+            builder.copy_link(&rustc, &bindir.join(exe("rustc", host)), FileType::Executable);
+        }
 
         target_compiler
     }

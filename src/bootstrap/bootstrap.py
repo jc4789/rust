@@ -1332,6 +1332,28 @@ def parse_stage0_file(path):
     return result
 
 
+@contextlib.contextmanager
+def program_node(folder):
+    """The folder to start the programs in `folder` from.
+
+    Nocturne で起動できるのは、プログラムのノードが直に持つファイルだけである。Python のノードの下に、使う間だけの
+    プログラムのノードを作り、そこへ写す。bootstrap は、隣の rustc と rustdoc も起動する。"""
+    if sys.platform != "nocturne":
+        yield folder
+        return
+    import _nocturne
+
+    node = os.path.join(os.path.dirname(sys.executable), "bootstrap-{}".format(os.getpid()))
+    _nocturne.make_node(node, "node_program")
+    try:
+        for name in os.listdir(folder):
+            if name.endswith(".NOS"):
+                shutil.copy2(os.path.join(folder, name), os.path.join(node, name))
+        yield node
+    finally:
+        shutil.rmtree(node)
+
+
 def bootstrap(args):
     """Configure, fetch, build and run the initial bootstrap"""
     rust_root = os.path.abspath(os.path.join(__file__, "../../.."))
@@ -1414,7 +1436,9 @@ def bootstrap(args):
     args.extend(sys.argv[1:])
     env = os.environ.copy()
     env["BOOTSTRAP_PYTHON"] = sys.executable
-    run(args, env=env, verbose=build.verbose, is_bootstrap=True)
+    with program_node(os.path.dirname(args[0])) as programs:
+        args[0] = os.path.join(programs, os.path.basename(args[0]))
+        run(args, env=env, verbose=build.verbose, is_bootstrap=True)
 
 
 def main():

@@ -1434,9 +1434,28 @@ Alternatively, you can set `build.local-rebuild=true` and use a stage0 compiler 
     pub fn rustc(&self, compiler: Compiler) -> PathBuf {
         if compiler.is_snapshot(self) {
             self.initial_rustc.clone()
+        } else if cfg!(target_os = "nocturne") {
+            // Nocturne で起動できるのは、プログラムのノードが直に持つファイルだけである。
+            self.program_node(&format!("stage{}", compiler.stage)).join(exe("rustc", compiler.host))
         } else {
             self.sysroot(compiler).join("bin").join(exe("rustc", compiler.host))
         }
+    }
+
+    /// bootstrap 自身のノードの下の、プログラムのノード。無ければ作る。
+    #[cfg(target_os = "nocturne")]
+    fn program_node(&self, name: &str) -> PathBuf {
+        use std::os::nocturne::fs::DirBuilderExt as _;
+        let node = self.bootstrap_out.join(name);
+        if !node.is_dir() {
+            t!(fs::DirBuilder::new().node_type("node_program").create(&node));
+        }
+        node
+    }
+
+    #[cfg(not(target_os = "nocturne"))]
+    fn program_node(&self, name: &str) -> PathBuf {
+        unreachable!("{name}: only Nocturne has program nodes")
     }
 
     /// Gets a command to run the compiler specified, including the dynamic library

@@ -165,6 +165,60 @@ fn is_libstdcxx_cxx11_abi_flag(flag: &str) -> bool {
         || flag == "-U_GLIBCXX_USE_CXX11_ABI"
 }
 
+/// `llvm-wrapper` を、`cfg` の設定でコンパイルする。
+fn compile_wrapper(cfg: &mut cc::Build) {
+    // LLVM の NOS の見出しは、Nocturne の木の common/nos.h と common/nos_read.h を取り込む（形式の定義と読み手は
+    // その一つで、LLVM も rustc も写しを持たない）。
+    let nocturne_os_dir = tracked_env_var_os("NOCTURNE_OS_DIR")
+        .expect("NOCTURNE_OS_DIR (the Nocturne tree, whose common/nos.h LLVM includes) was not set");
+    cfg.include(nocturne_os_dir);
+
+    rerun_if_changed_anything_in_dir(Path::new("llvm-wrapper"));
+    cfg.file("llvm-wrapper/PassWrapper.cpp")
+        .file("llvm-wrapper/RustWrapper.cpp")
+        .file("llvm-wrapper/CoverageMappingWrapper.cpp")
+        .file("llvm-wrapper/SymbolWrapper.cpp")
+        .file("llvm-wrapper/Linker.cpp")
+        .file("llvm-wrapper/NOSWrapper.cpp")
+        .cpp(true)
+        .cpp_link_stdlib(None) // we handle this below
+        .compile("llvm-wrapper");
+}
+
+/// Nocturne の LLVM は、一つの `<名>.NOBJ` と、それを使う C++ のコンパイラーの引数（一行に一つ）を並べた、隣の
+/// `<名>.arguments` である。`arguments` はそのファイル。
+fn link_nocturne_llvm(arguments: &Path) {
+    let text = std::fs::read_to_string(arguments)
+        .unwrap_or_else(|e| panic!("cannot read {}: {e}", arguments.display()));
+    let mut cfg = cc::Build::new();
+    cfg.warnings(false);
+    for argument in text.lines() {
+        cfg.flag(argument);
+    }
+    // この LLVM がコードを作るのは、自分のアーキテクチャーだけである。
+    let arch = env::var("CARGO_CFG_TARGET_ARCH").expect("CARGO_CFG_TARGET_ARCH was not set");
+    let own = OPTIONAL_COMPONENTS
+        .iter()
+        .find(|component| arch.starts_with(**component))
+        .unwrap_or_else(|| panic!("LLVM has no component for {arch}"));
+    for component in REQUIRED_COMPONENTS.iter().chain([own]) {
+        println!("cargo:rustc-cfg=llvm_component=\"{component}\"");
+        cfg.define(&format!("LLVM_COMPONENT_{}", component.to_uppercase()), None);
+    }
+    if tracked_env_var_os("LLVM_RUSTLLVM").is_some() {
+        cfg.define("LLVM_RUSTLLVM", None);
+    }
+    if tracked_env_var_os("LLVM_ASSERTIONS").is_none() {
+        cfg.define("NDEBUG", None);
+    }
+    compile_wrapper(&mut cfg);
+
+    let name = arguments.file_stem().unwrap().to_str().unwrap();
+    println!("cargo:rustc-link-search=native={}", arguments.parent().unwrap().display());
+    println!("cargo:rustc-link-lib=static:-bundle={name}");
+    println!("cargo:rustc-link-lib=cxx");
+}
+
 fn main() {
     if cfg!(feature = "check_only") {
         return;
@@ -185,6 +239,11 @@ fn main() {
         PathBuf::from(tracked_env_var_os("LLVM_CONFIG").expect("LLVM_CONFIG was not set"));
 
     println!("cargo:rerun-if-changed={}", llvm_config.display());
+
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("nocturne") {
+        link_nocturne_llvm(&llvm_config);
+        return;
+    }
 
     // FIXME: `--quote-paths` was added to llvm-config in LLVM 22, so this test (and all its ensuing
     //        fallback paths) can be removed once we bump the minimum llvm_version >= (22, 0, 0).
@@ -311,22 +370,7 @@ fn main() {
         cfg.define("NDEBUG", None);
     }
 
-    // LLVM の NOS の見出しは、Nocturne の木の common/nos.h と common/nos_read.h を取り込む（形式の定義と読み手は
-    // その一つで、LLVM も rustc も写しを持たない）。
-    let nocturne_os_dir = tracked_env_var_os("NOCTURNE_OS_DIR")
-        .expect("NOCTURNE_OS_DIR (the Nocturne tree, whose common/nos.h LLVM includes) was not set");
-    cfg.include(nocturne_os_dir);
-
-    rerun_if_changed_anything_in_dir(Path::new("llvm-wrapper"));
-    cfg.file("llvm-wrapper/PassWrapper.cpp")
-        .file("llvm-wrapper/RustWrapper.cpp")
-        .file("llvm-wrapper/CoverageMappingWrapper.cpp")
-        .file("llvm-wrapper/SymbolWrapper.cpp")
-        .file("llvm-wrapper/Linker.cpp")
-        .file("llvm-wrapper/NOSWrapper.cpp")
-        .cpp(true)
-        .cpp_link_stdlib(None) // we handle this below
-        .compile("llvm-wrapper");
+    compile_wrapper(&mut cfg);
 
     let (llvm_kind, llvm_link_arg) = detect_llvm_link();
 
@@ -436,11 +480,7 @@ fn main() {
             };
 
         let kind = if name.starts_with("LLVM") {
-            if target.contains("nocturne") && llvm_kind == "static" {
-                "static:-bundle"
-            } else {
-                llvm_kind
-            }
+            llvm_kind
         } else if is_static {
             "static"
         } else {
@@ -494,9 +534,7 @@ fn main() {
     let llvm_static_stdcpp = tracked_env_var_os("LLVM_STATIC_STDCPP");
     let llvm_use_libcxx = tracked_env_var_os("LLVM_USE_LIBCXX");
 
-    let stdcppname = if target.contains("nocturne") {
-        "cxx"
-    } else if target.contains("openbsd")
+    let stdcppname = if target.contains("openbsd")
         || target.contains("darwin")
         || target.contains("freebsd")
         || target.contains("windows-gnullvm")
