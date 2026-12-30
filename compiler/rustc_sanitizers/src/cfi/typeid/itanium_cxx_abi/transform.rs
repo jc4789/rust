@@ -578,12 +578,21 @@ pub(crate) fn transform_instance<'tcx>(
         //   calls) and for free functions are not transformed (i.e., type ids are encoded for
         //   them as is).
         //
+        // * ReifyShims created for a vtable (i.e., ReifyReason::Vtable, when KCFI is enabled)
+        //   are only called through the vtable, so type erasure is also performed for them when
+        //   they are identified by a trait method definition (see transform_provided_method).
+        //
         // Note: when KCFI is enabled, ReifyShims created for function pointers (i.e.,
         // ReifyReason::FnPtr) have the USE_CONCRETE_SELF option set (see
         // kcfi::typeid_for_instance), so type erasure is not performed for them.
-        ty::InstanceKind::Shim(ty::ShimKind::Reify(..)) => {
+        ty::InstanceKind::Shim(ty::ShimKind::Reify(_, reason)) => {
             if erase_self {
-                transform_impl_method(tcx, instance).unwrap_or(instance)
+                transform_impl_method(tcx, instance)
+                    .or_else(|| match reason {
+                        Some(ty::ReifyReason::Vtable) => transform_provided_method(tcx, instance),
+                        _ => None,
+                    })
+                    .unwrap_or(instance)
             } else {
                 instance
             }

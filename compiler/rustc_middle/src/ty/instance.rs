@@ -779,7 +779,32 @@ impl<'tcx> Instance<'tcx> {
             _ => {}
         }
 
+        if tcx.sess.is_sanitizer_kcfi_enabled()
+            && tcx.is_closure_like(resolved.def_id())
+            && !resolved.closure_like_has_type_of(tcx, typing_env, def_id)
+        {
+            debug!(" => vtable fn pointer created for closure called through another trait");
+            resolved =
+                Instance { def: InstanceKind::Shim(ShimKind::Reify(def_id, reason)), args };
+        }
+
         resolved
+    }
+
+    /// クロージャーの本体に付く前向きの CFI の型が、trait の関数 `method` の型か。関数の型は一つで、クロージャーは、宣言した中で
+    /// 一番強い種類の trait（`Fn`、`FnMut`、`FnOnce`）の型を持つ。ほかの種類の trait の表には、本体を直に置けない。
+    fn closure_like_has_type_of(
+        &self,
+        tcx: TyCtxt<'tcx>,
+        typing_env: ty::TypingEnv<'tcx>,
+        method: DefId,
+    ) -> bool {
+        let kind = match self.ty(tcx, typing_env).kind() {
+            ty::Closure(_, args) => args.as_closure().kind(),
+            ty::CoroutineClosure(..) => ty::ClosureKind::FnOnce,
+            _ => return true,
+        };
+        tcx.trait_of_assoc(method) == tcx.fn_trait_kind_to_def_id(kind)
     }
 
     pub fn resolve_closure(
