@@ -724,7 +724,8 @@ unsafe extern "C" {
 unsafe extern "C" {
     pub(crate) type MCSubtargetInfo;
     pub(crate) type Twine;
-    pub(crate) type DiagnosticInfo;
+    /// The pointee of `LLVMDiagnosticInfoRef`, under its C name: CFI compares it in callbacks.
+    pub(crate) type LLVMOpaqueDiagnosticInfo;
     pub(crate) type SMDiagnostic;
 }
 /// Opaque pointee of `LLVMOperandBundleRef`.
@@ -738,8 +739,11 @@ unsafe extern "C" {
     pub(crate) type DiagnosticHandler;
 }
 
+pub(crate) type DiagnosticInfo = LLVMOpaqueDiagnosticInfo;
+
 /// Must match the declaration of `LLVMRustDiagnosticHandlerCallback`.
-pub(crate) type DiagnosticHandlerCallback = unsafe extern "C" fn(&DiagnosticInfo, *mut c_void);
+pub(crate) type DiagnosticHandlerCallback =
+    unsafe extern "C" fn(*mut DiagnosticInfo, *mut c_void);
 
 pub(crate) mod debuginfo {
     use bitflags::bitflags;

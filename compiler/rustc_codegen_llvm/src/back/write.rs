@@ -429,14 +429,17 @@ fn report_inline_asm(
     InlineAsmError { lo, hi, msg, level, source }
 }
 
-unsafe extern "C" fn diagnostic_handler_callback(info: &DiagnosticInfo, data: *mut c_void) {
+unsafe extern "C" fn diagnostic_handler_callback(info: *mut DiagnosticInfo, data: *mut c_void) {
     if data.is_null() {
         return;
     }
-    // After casting the data pointer, pass it into an inner function to limit its lifetimes.
-    diagnostic_handler_callback_inner(info, unsafe {
-        &*data.cast::<DiagnosticHandlerCallbackData<'_>>()
-    });
+    // After casting the pointers, pass them into an inner function to limit their lifetimes.
+    unsafe {
+        diagnostic_handler_callback_inner(
+            &*info,
+            &*data.cast::<DiagnosticHandlerCallbackData<'_>>(),
+        );
+    }
 }
 
 fn diagnostic_handler_callback_inner(
