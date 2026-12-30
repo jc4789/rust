@@ -36,12 +36,51 @@ fn attempt_load_dylib(path: &Path) -> Result<libloading::Library, libloading::Er
     unsafe { libloading::Library::new(path) }
 }
 
+/// Nocturne でイメージを読み込めるのは、プログラムのノードが直に持つファイルからだけで、ビルドの出力のフォルダーからは
+/// 読み込めない。rustc は自身のノードの下に、読み込む間だけのプログラムのノードを作り、そこへ写したファイルを読み込む。
+#[cfg(target_os = "nocturne")]
+struct ProgramNode(std::path::PathBuf);
+
+#[cfg(target_os = "nocturne")]
+impl ProgramNode {
+    /// `library` の写しを持つノードと、写しのパス。
+    fn holding(library: &Path) -> std::io::Result<(ProgramNode, std::path::PathBuf)> {
+        use std::os::nocturne::fs::DirBuilderExt as _;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = library.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
+        let rustc = std::env::current_exe()?;
+        let node = rustc.with_file_name(format!("{}-{number}", std::process::id()));
+        std::fs::DirBuilder::new().node_type("node_program").create(&node)?;
+        let node = ProgramNode(node);
+        let copy = node.0.join(name);
+        std::fs::copy(library, &copy)?;
+        Ok((node, copy))
+    }
+}
+
+#[cfg(target_os = "nocturne")]
+impl Drop for ProgramNode {
+    fn drop(&mut self) {
+        if let Err(err) = std::fs::remove_dir_all(&self.0) {
+            debug!("Failed to remove the program node `{}`: {err}", self.0.display());
+        }
+    }
+}
+
 // On Windows the compiler would sometimes intermittently fail to open the
 // proc-macro DLL with `Error::LoadLibraryExW`. It is suspected that something in the
 // system still holds a lock on the file, so we retry a few times before calling it
 // an error.
 fn load_dylib(path: &Path, max_attempts: usize) -> Result<libloading::Library, String> {
     assert!(max_attempts > 0);
+
+    #[cfg(target_os = "nocturne")]
+    let (_node, copy) = ProgramNode::holding(path).map_err(|err| err.to_string())?;
+    #[cfg(target_os = "nocturne")]
+    let path = copy.as_path();
 
     let mut last_error = None;
 

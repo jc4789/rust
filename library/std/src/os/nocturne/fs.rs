@@ -2,16 +2,32 @@
 
 #![stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
 
-use crate::fs::Metadata;
+use crate::fs::{DirBuilder, Metadata};
 use crate::io;
 use crate::os::nocturne::io::OwnedHandle;
 use crate::path::Path;
-use crate::sys::{AsInner, complete_path, open_store};
+use crate::sys::{AsInner, AsInnerMut, complete_path, open_store};
 
 /// `path` のノードかファイルを、このプロセスが持つハンドルの下から、権利 `access`（`N_STORE_ACCESS_*`）で開く。
 #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
 pub fn open_handle<P: AsRef<Path>>(path: P, access: u64) -> io::Result<OwnedHandle> {
     open_store(&complete_path(path.as_ref())?, access, 0, None)
+}
+
+/// `DirBuilder` の Nocturne の設定。
+#[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
+pub impl(self) trait DirBuilderExt {
+    /// 作るノードの型の名前（`"node_program"`、`"node_data"` など）。指定しなければ `"node_general"`。
+    #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
+    fn node_type(&mut self, name: &str) -> &mut Self;
+}
+
+#[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
+impl DirBuilderExt for DirBuilder {
+    fn node_type(&mut self, name: &str) -> &mut Self {
+        self.as_inner_mut().set_node_type(name);
+        self
+    }
 }
 
 /// `Metadata` の Nocturne の欄。

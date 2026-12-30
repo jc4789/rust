@@ -5,6 +5,7 @@
 //! パスはプロセスが保持するノードハンドル群（作業ディレクトリー、`program`、`system`、起動フレームの
 //! 添付ハンドル）から最長一致で解決する。権限の bit、記号のリンク、ハードリンクは無い。
 
+use crate::borrow::Cow;
 use crate::ffi::OsString;
 use crate::fmt;
 use crate::fs::TryLockError;
@@ -21,7 +22,7 @@ use crate::sys::pal::{
 };
 use crate::sys::time::SystemTime;
 
-const NODE_GENERAL: &[u8] = b"node_general";
+const NODE_GENERAL: &str = "node_general";
 
 pub struct File {
     handle: OwnedHandle,
@@ -82,7 +83,10 @@ pub struct FileType {
 }
 
 #[derive(Debug)]
-pub struct DirBuilder {}
+pub struct DirBuilder {
+    /// 作るノードの型の名前。
+    node_type: Cow<'static, str>,
+}
 
 fn invalid(msg: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg)
@@ -513,7 +517,11 @@ impl fmt::Debug for File {
 
 impl DirBuilder {
     pub fn new() -> DirBuilder {
-        DirBuilder {}
+        DirBuilder { node_type: Cow::Borrowed(NODE_GENERAL) }
+    }
+
+    pub fn set_node_type(&mut self, name: &str) {
+        self.node_type = Cow::Owned(name.into());
     }
 
     pub fn mkdir(&self, p: &Path) -> io::Result<()> {
@@ -522,7 +530,7 @@ impl DirBuilder {
                 full,
                 libc::N_STORE_ACCESS_READ,
                 libc::N_STORE_OPEN_CREATE | libc::N_STORE_OPEN_NEW,
-                Some(NODE_GENERAL),
+                Some(self.node_type.as_bytes()),
             )?;
             Ok(())
         })

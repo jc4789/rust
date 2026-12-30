@@ -16,7 +16,7 @@ pub mod process;
 pub mod prelude {
     #[doc(no_inline)]
     #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
-    pub use super::fs::MetadataExt;
+    pub use super::fs::{DirBuilderExt, MetadataExt};
     #[doc(no_inline)]
     #[stable(feature = "nocturne_ext", since = "CURRENT_RUSTC_VERSION")]
     pub use super::io::{
